@@ -9,7 +9,7 @@ export function ExportReport ({ report, onClose }: { report: GlbReport, onClose:
       <div className="modal" onClick={e => e.stopPropagation()} data-testid="export-report">
         <header>
           <h2>{report.ok ? '✅ Export validated' : '⚠ Export problems'}</h2>
-          <button className="icon-btn" onClick={onClose}>✕</button>
+          <button className="icon-btn" onClick={onClose} data-testid="report-close">✕</button>
         </header>
         {file !== null && report.ok && <p>Saved <strong>{file}</strong> ({(report.fileSize / 1024).toFixed(0)} KB). The file was read back and checked before downloading.</p>}
         <div className="report-grid">

@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react'
 import { useStudio } from '../state/store'
 import {
-  importFiles, loadSample, rotateBy, updateTransform, resetTransform, fitSize, setBodyType, resetMarkers,
+  loadSample, rotateBy, updateTransform, resetTransform, fitSize, setBodyType, resetMarkers,
   mirrorLeftToRight, setStep, generateRig, selectBone, setMarkerPosition, confirmMarker, session
 } from '../state/controller'
 import { TEMPLATES, getTemplate } from '../core/rig/templates'
 import { Section, Button, Toggle, Slider, Hint, ProgressBar, NumberField } from './widgets'
+import { importAny, replacingCurrent, listLayouts, saveLayout, useLayout as applyLayoutByName, deleteLayout } from '../state/projects'
+import { QueuePanel } from './QueuePanel'
 import type { Vec3 } from '../core/types'
 
 const ACCEPT = '.glb,.gltf,.fbx,.obj,.bin,.mtl,.png,.jpg,.jpeg,.webp,.tga,.bmp'
@@ -37,6 +39,7 @@ export function LeftPanel () {
   const step = useStudio(s => s.step)
   return (
     <aside className="panel left-panel" data-testid="left-panel">
+      <QueuePanel />
       <ImportSection open={step === 'import'} />
       <BodySection open={step === 'import' || step === 'markers'} />
       <MarkerSection open={step === 'markers'} />
@@ -60,21 +63,22 @@ function ImportSection ({ open }: { open: boolean }) {
         onClick={() => fileRef.current?.click()}
         onDragOver={e => { e.preventDefault(); e.currentTarget.classList.add('over') }}
         onDragLeave={e => e.currentTarget.classList.remove('over')}
-        onDrop={e => { e.preventDefault(); e.currentTarget.classList.remove('over'); void importFiles([...e.dataTransfer.files]) }}
+        onDrop={e => { e.preventDefault(); e.currentTarget.classList.remove('over'); void importAny([...e.dataTransfer.files]) }}
       >
         <div className="dz-icon">⬆</div>
         <strong>Drop a model here or click to browse</strong>
         <span>GLB (best) · GLTF + textures · FBX · OBJ + MTL</span>
+        <span>Several models at once go into the creature queue.</span>
         <input
           ref={fileRef} type="file" multiple accept={ACCEPT} hidden data-testid="file-input"
-          onChange={e => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void importFiles(f) }}
+          onChange={e => { const f = [...(e.target.files ?? [])]; e.target.value = ''; void importAny(f) }}
         />
       </div>
       <div className="samples">
         <span className="label">Or try a CC0 sample:</span>
         <div className="chips">
           {SAMPLES.filter(s => availableBodies.has(s.body)).map(s => (
-            <button key={s.file} className="chip" onClick={() => { setBodyType(s.body as any); void loadSample(s.file).then(() => setBodyType(s.body as any)) }} data-testid={`sample-${s.label.toLowerCase()}`}>{s.label}</button>
+            <button key={s.file} className="chip" onClick={() => { void replacingCurrent(async () => { setBodyType(s.body as any); await loadSample(s.file); setBodyType(s.body as any) }) }} data-testid={`sample-${s.label.toLowerCase()}`}>{s.label}</button>
           ))}
         </div>
       </div>
@@ -181,6 +185,7 @@ function MarkerSection ({ open }: { open: boolean }) {
         <Button small onClick={mirrorLeftToRight} title="Copy left-side markers to the right side">Mirror L → R</Button>
         {step !== 'markers' && <Button small variant="ghost" onClick={() => setStep('markers')}>Edit markers</Button>}
       </div>
+      <LayoutControls />
       <div className="checklist" data-testid="marker-checklist">
         {groups.map(g => (
           <div key={g} className="check-group">
@@ -286,5 +291,35 @@ function RigSection ({ open }: { open: boolean }) {
         </>
       )}
     </Section>
+  )
+}
+
+/** Save the marker placement and reuse it on other models of the same body type. */
+function LayoutControls () {
+  const bodyType = useStudio(s => s.bodyType)
+  const [version, setVersion] = useState(0)
+  const [name, setName] = useState('')
+  const [chosen, setChosen] = useState('')
+  const layouts = listLayouts().filter(l => l.bodyType === bodyType)
+  void version
+  return (
+    <details className="layout-box">
+      <summary>Marker layouts</summary>
+      <Hint>Save these markers and reuse them on other {getTemplate(bodyType).name.toLowerCase()} models. They are scaled to each model's size.</Hint>
+      <div className="row">
+        <input className="text-input" placeholder="Layout name" value={name} onChange={e => setName(e.target.value)} data-testid="layout-name" />
+        <Button small disabled={name.trim() === ''} onClick={() => { saveLayout(name.trim()); setChosen(name.trim()); setName(''); setVersion(v => v + 1) }} testId="layout-save">Save</Button>
+      </div>
+      {layouts.length > 0 && (
+        <div className="row">
+          <select className="grow" value={chosen} onChange={e => setChosen(e.target.value)} data-testid="layout-select">
+            <option value="">Choose a layout…</option>
+            {layouts.map(l => <option key={l.name} value={l.name}>{l.name}</option>)}
+          </select>
+          <Button small disabled={chosen === ''} onClick={() => applyLayoutByName(chosen)} testId="layout-apply">Apply</Button>
+          <Button small variant="danger" disabled={chosen === ''} onClick={() => { deleteLayout(chosen, bodyType); setChosen(''); setVersion(v => v + 1) }}>✕</Button>
+        </div>
+      )}
+    </details>
   )
 }

@@ -95,6 +95,25 @@ template adapts to each body type:
 * Serpents slither with a wave from head to tail, and fish sweep their tail.
 * Blobs hop with squash and stretch.
 
+### Projects, reuse and batch work
+
+* **Project → Save project** (Ctrl+S) downloads a `.creature` file. It holds the original model
+  files, orientation, body type, markers, the rig, the skin weights (including your brush
+  corrections) and the animation settings. **Project → Open project…** brings it all back. A
+  `.creature` file is an ordinary ZIP: the original model is inside, in `model/`.
+* **Animation presets** (right panel) save which clips are selected, their names, speeds,
+  intensities and loop settings. **Marker layouts** (in *Joint markers*) save a marker placement
+  and scale it onto other models of the same body type. Both are stored in your browser.
+* **Several creatures at once:** drop several model files, or use **Project → Add models to
+  queue…**, and they appear in the *Creature queue* at the top of the left panel.
+  * **Auto-rig all** rigs every creature without a rig. It either reuses the markers of the
+    creature on screen (scaled to each model) or uses the automatic suggestions.
+  * Click a creature to check or fix it.
+  * **Export all as ZIP** exports every rigged creature with the current animation settings and
+    downloads one `creatures.zip`. Each GLB is validated before it is added.
+
+  Auto-rigging is only as good as the marker guess, so look at each creature before you ship it.
+
 ### Using the export in Godot 4
 
 1. Copy the `.glb` into your Godot project folder.
@@ -114,9 +133,9 @@ error is shown.
 ## Tests
 
 ```bash
-npm test             # pipeline tests for all 10 body types: rig → skin → every clip → GLB → Khronos glTF validator
+npm test             # all 10 body types: rig → skin → every clip → GLB → Khronos validator; project save/open; batch
 npm run typecheck    # TypeScript
-npm run test:e2e     # drives the real app in Chromium: import, drag, undo, rig, play, export, validate
+npm run test:e2e     # drives the real app in Chromium: import, drag, undo, rig, play, export, save/reopen, queue + batch ZIP
 npm run test:godot   # loads exported files in a real Godot 4 engine (headless)
 ```
 
@@ -128,14 +147,16 @@ npm run test:godot   # loads exported files in a real Godot 4 engine (headless)
   each clip with real bone motion, and the correct loop mode.
 
 Last verified with Godot **4.7 stable** (headless, Linux). All ten body-type sample exports passed both
-checks, with every clip moving bones (21 clips each, 23 for winged creatures).
+checks, with every clip moving bones (21 clips each, 23 for winged creatures). So did the three
+GLBs from a batch-exported `creatures.zip`.
 
 ---
 
 ## What works now, and limitations
 
 **Working:** import of GLB/GLTF/FBX/OBJ. The full workflow works for all ten body types. Automatic
-bone-heat skinning runs in a background worker. You also get:
+bone-heat skinning runs in a background worker. You also get project save/open, marker layouts,
+and multi-model import with batch auto-rig and batch export. Plus:
 
 * a weight view and paint brush, undo/redo and symmetry;
 * 21 procedural animations (23 with wings), each with speed, intensity and loop settings;
@@ -144,8 +165,9 @@ bone-heat skinning runs in a background worker. You also get:
 
 **Not done yet / limitations (honest list):**
 
-* There is no saving and reopening of projects, no batch import or batch export yet (planned for phase 8).
-  Your animation presets are saved in the browser.
+* Presets and marker layouts live in this browser's storage. Clearing site data removes them.
+  Projects are files, so keep those.
+* The creature queue is not saved as a whole. Save each creature as a project if you want to come back to it.
 * **Existing rigs are replaced.** If a model already has a skeleton, the mesh is frozen in its bind
   pose and a new rig is built. Existing animations in the file are not kept.
 * **Morph targets / blend shapes** are removed from the export.
@@ -169,12 +191,14 @@ src/core/rig        body templates (markers + bones), rig builder, marker sugges
 src/core/skin       bone-heat automatic weights (Web Worker), weight brush
 src/core/anim       rig analysis, pose/curve helpers, clip builder, animation templates
 src/core/export     GLB writer/reader, export + validation report
+src/core/project    .creature project files, headless auto-rig / export for batches
 src/viewer          Three.js viewport (markers, bones, weights, playback)
-src/state           app state (zustand) and controller
+src/state           app state (zustand), controller, projects/queue
 src/ui              React panels
 tests/unit          pipeline tests (Vitest + Khronos glTF validator)
 tests/e2e           browser end-to-end test
 tools/godot         headless Godot 4 verification project + runner
+tools/samples       script that generates the original beetle and slime samples
 ```
 
 Credits and licenses for the sample models and libraries: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

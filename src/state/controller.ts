@@ -298,6 +298,14 @@ export function mirrorLeftToRight (): void {
   markRigStale()
 }
 
+/** Replaces all markers at once (e.g. a saved layout), as one undoable step. */
+export function replaceMarkers (after: MarkerPositions, label: string): void {
+  const before = get().markers
+  set({ markers: after, confirmed: {} })
+  markRigStale()
+  pushMarkerHistory(label, before, after)
+}
+
 export function confirmMarker (id: string, value = true): void {
   set({ confirmed: { ...get().confirmed, [id]: value } })
 }
@@ -370,6 +378,27 @@ export async function generateRig (): Promise<boolean> {
     toast('error', 'Rig generation failed', err instanceof Error ? err.message : String(err))
     return false
   }
+}
+
+/**
+ * Installs a rig and weights computed elsewhere (a project file or a batch job) on the current
+ * model. Returns false when the weights do not match the model's meshes.
+ */
+export function installRig (rig: RigData, skins: SkinData[]): boolean {
+  if (session.baked.length !== skins.length) return false
+  for (let i = 0; i < skins.length; i++) {
+    if (skins[i].indices.length !== session.baked[i].geometry.getAttribute('position').count * 4) return false
+  }
+  disposeCreature()
+  session.rig = rig
+  session.info = analyzeRig(rig, rig.metrics?.bodyHalfWidth !== undefined ? { bodyHalfWidth: rig.metrics.bodyHalfWidth } : undefined)
+  session.skins = skins
+  session.creature = buildSkinnedCreature(session.baked, rig, skins, sanitizeForScene(get().projectName))
+  const vertices = skins.reduce((a, s) => a + s.indices.length / 4, 0)
+  set({ rig: { status: 'ready', progress: 1, label: 'Done', stats: { bones: rig.bones.length, vertices, ms: 0, invisible: 0 } }, selectedBone: null })
+  history.clear()
+  refreshDisplay()
+  return true
 }
 
 function sanitizeForScene (name: string): string {

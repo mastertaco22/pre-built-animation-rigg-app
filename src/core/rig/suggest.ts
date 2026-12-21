@@ -54,8 +54,15 @@ export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh
     case 'blob': refineBlob(out, probe); break
   }
 
-  // Re-center inside the mesh.
+  recenterMarkers(template, out, collision)
+  return out
+}
+
+/** Moves markers inside the mesh along their snap axes (center markers onto the center plane). */
+export function recenterMarkers (template: BodyTemplate, out: MarkerPositions, collision: CollisionMesh): void {
+  const b = boundsOf(collision.welded.positions)
   for (const m of template.markers) {
+    if (out[m.id] === undefined) continue
     let p = new Vector3(...out[m.id])
     if (m.side === 'C') p.x = (b.min[0] + b.max[0]) / 2
     const axes = m.snap ?? (m.side === 'C' ? ['y'] : [])
@@ -68,7 +75,6 @@ export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh
     out[m.id] = [p.x, p.y, p.z]
   }
   enforceSymmetry(template, out, (b.min[0] + b.max[0]) / 2)
-  return out
 }
 
 /** Mirrors every left marker onto its right partner (x negated around the center plane). */

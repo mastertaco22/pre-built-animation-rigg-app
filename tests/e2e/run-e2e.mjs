@@ -2,7 +2,8 @@
 // End-to-end test of the whole studio in a real browser:
 // import sample fox -> drag a marker -> undo -> generate rig -> weights view ->
 // play core animations -> export GLB -> validate the downloaded file with the
-// Khronos glTF validator and the app's own inspector expectations.
+// Khronos glTF validator -> save the project, reload, reopen it -> import two more
+// models into the queue -> auto-rig all -> export all as ZIP -> validate each GLB.
 //
 // Needs Playwright with Chromium:  npm i -D playwright && npx playwright install chromium
 // Run:  npm run test:e2e        (starts its own Vite dev server on port 5199)
@@ -103,6 +104,42 @@ try {
   const names = (json.animations ?? []).map(a => a.name)
   check(['Idle-loop', 'Walk-loop', 'Attack', 'Hurt', 'Faint'].every(n => names.includes(n)), `animations: ${names.join(', ')}`)
   check(json.skins?.length === 1 && json.skins[0].joints.length >= 20, `skin with ${json.skins?.[0]?.joints.length} joints`)
+
+  // ---- Phase 8: save the project, reload the page, open it again.
+  if (await page.locator('[data-testid=report-close]').count() > 0) await page.click('[data-testid=report-close]')
+  await page.click('[data-testid=project-menu]')
+  const [pdl] = await Promise.all([page.waitForEvent('download'), page.click('[data-testid=project-save]')])
+  const projFile = join(outDir, pdl.suggestedFilename())
+  await pdl.saveAs(projFile)
+  check(pdl.suggestedFilename().endsWith('.creature'), `project saved as ${pdl.suggestedFilename()}`)
+  await page.reload()
+  await page.setInputFiles('[data-testid=project-file-input]', projFile)
+  await page.waitForFunction(() => document.querySelector('[data-testid=step-animate]')?.classList.contains('active'), null, { timeout: 60000 })
+  check(true, 'project reopened straight into the Animate step (rig and weights restored)')
+  await page.waitForTimeout(400)
+  check(await page.evaluate(() => window.__studio.mixerTime()) > 0, 'reopened creature animates')
+
+  // ---- Multi-import: two models at once go into the queue; auto-rig all; export all as ZIP.
+  await page.setInputFiles('[data-testid=queue-file-input]', [join(root, 'public/samples/cat.glb'), join(root, 'public/samples/dog.glb')])
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid=queue-list] li').length === 3, null, { timeout: 60000 })
+  check(true, 'adding two models puts them in the creature queue (with the open creature: 3)')
+  await page.click('[data-testid=queue-autorig]')
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid=queue-list] .queue-dot.rigged').length === 3, null, { timeout: 180000 })
+  check(true, 'auto-rig all rigged every queued creature')
+  await page.screenshot({ path: join(outDir, 'queue.png') })
+  const [zdl] = await Promise.all([page.waitForEvent('download', { timeout: 180000 }), page.click('[data-testid=queue-export]')])
+  const zipFile = join(outDir, zdl.suggestedFilename())
+  await zdl.saveAs(zipFile)
+  const JSZip = require('jszip')
+  const zip = await JSZip.loadAsync(readFileSync(zipFile))
+  const glbs = Object.keys(zip.files).filter(n => n.endsWith('.glb'))
+  check(glbs.length === 3, `creatures.zip contains ${glbs.length} GLB files: ${glbs.join(', ')}`)
+  for (const n of glbs) {
+    const b = await zip.file(n).async('uint8array')
+    const r = await validator.validateBytes(b)
+    check(r.issues.numErrors === 0, `${n}: ${r.issues.numErrors} validator errors`)
+  }
+
   check(errors.length === 0, `no console errors${errors.length ? ': ' + errors.join(' | ') : ''}`)
   await browser.close()
 } catch (e) {

@@ -10,16 +10,8 @@ import { ANIMATION_TEMPLATES } from '../core/anim/library/templates'
 
 export type Step = 'import' | 'markers' | 'skin' | 'animate'
 
-export interface AnimSetting {
-  /** Template id. */
-  id: string
-  /** Clip name used in the exported file (renameable). */
-  name: string
-  selected: boolean
-  speed: number
-  intensity: number
-  loop: boolean
-}
+export type { AnimSetting } from '../core/anim/settings'
+import type { AnimSetting } from '../core/anim/settings'
 
 export interface Toast { id: number, kind: 'info' | 'success' | 'warning' | 'error', text: string, detail?: string }
 
@@ -56,6 +48,15 @@ export function defaultAnimSettings (): AnimSetting[] {
   return ANIMATION_TEMPLATES.map(t => ({ id: t.id, name: t.name, selected: t.core === true, speed: 1, intensity: 1, loop: t.loop }))
 }
 
+/** A creature waiting in the batch queue (its full data lives in the controller). */
+export interface QueueItem {
+  id: string
+  name: string
+  bodyType: BodyTypeId
+  status: 'new' | 'rigged' | 'error'
+  note?: string
+}
+
 export interface StudioState {
   step: Step
   model: { name: string, format: ImportFormat, stats: ModelStats, warnings: string[] } | null
@@ -85,6 +86,9 @@ export interface StudioState {
   toasts: Toast[]
   projectName: string
   projectId: string | null
+  /** Batch queue of creatures (empty when working on a single creature). */
+  queue: QueueItem[]
+  activeQueueId: string | null
   dirty: boolean
 }
 
@@ -116,6 +120,8 @@ export const useStudio = create<StudioState>(() => ({
   toasts: [],
   projectName: 'Untitled creature',
   projectId: null,
+  queue: [],
+  activeQueueId: null,
   dirty: false
 }))
 

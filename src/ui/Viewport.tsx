@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Studio } from '../viewer/Studio'
-import { attachStudio, frameView, importFiles, getStudio } from '../state/controller'
+import { attachStudio, frameView, getStudio } from '../state/controller'
+import { importAny } from '../state/projects'
 import { useStudio } from '../state/store'
 import { getTemplate } from '../core/rig/templates'
 
@@ -57,7 +58,7 @@ export function Viewport () {
       className={`viewport ${dragOver ? 'drag-over' : ''}`}
       onDragOver={e => { e.preventDefault(); setDragOver(true) }}
       onDragLeave={() => setDragOver(false)}
-      onDrop={e => { e.preventDefault(); setDragOver(false); void importFiles([...e.dataTransfer.files]) }}
+      onDrop={e => { e.preventDefault(); setDragOver(false); void importAny([...e.dataTransfer.files]) }}
       data-testid="viewport"
     >
       <div className="viewport-host" ref={hostRef} />
