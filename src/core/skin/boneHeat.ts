@@ -214,14 +214,20 @@ export function computeBoneHeatWeights (input: BoneHeatInput): BoneHeatResult {
   }
 
   // Heat coefficient: H_jj = 1 / d², multiplied by the vertex area (symmetric formulation).
+  // Pinocchio gives vertices that see no bone zero heat and lets the solve diffuse into them.
+  // On meshes with overlapping or internal parts (thin legs through a body, clothing layers)
+  // most vertices can be "invisible", which starves whole limbs; those vertices instead get a
+  // weak pull toward their nearest bone so every limb is still solved.
+  const WEAK = 0.1
   const d2min = (diag * 1e-3) ** 2
   for (let v = 0; v < V; v++) {
-    if (nearest[v] < 0) { H[v] = 0; continue }
+    let scale = 1
+    if (nearest[v] < 0) { nearest[v] = nearestAny[v]; scale = WEAK }
     const b = bones[deformIdx[nearest[v]]]
     const d = closestPointOnSegment(P[v * 3], P[v * 3 + 1], P[v * 3 + 2], b.head, b.tail, cp)
     // Isolated vertices (no triangles) have zero area; give them a tiny area so they are pinned.
     const a = area[v] > 0 ? area[v] : (diag * 1e-4) ** 2
-    H[v] = a / Math.max(d * d, d2min)
+    H[v] = scale * a / Math.max(d * d, d2min)
   }
 
   // ---- 4. Solve one system per bone ----------------------------------------------------

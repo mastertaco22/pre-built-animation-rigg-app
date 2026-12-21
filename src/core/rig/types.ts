@@ -39,8 +39,8 @@ export interface MarkerDef {
 export interface TailSpec {
   /** Start point marker (defaults to the bone's head marker). */
   from?: string
-  /** Direction in creature space. */
-  dir: Vec3
+  /** Direction in creature space, or 'continue' to keep going in the parent bone's direction. */
+  dir: Vec3 | 'continue'
   /** Length as a fraction of the parent bone length (or of creature size when there is no parent). */
   scale: number
 }

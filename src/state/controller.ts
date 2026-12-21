@@ -15,7 +15,13 @@ import { computeSkinAsync, skinRequestFromMeshes } from '../core/skin/skinClient
 import { applyBrush } from '../core/skin/paint'
 import { analyzeRig, type RigInfo } from '../core/anim/rigInfo'
 import { buildClip } from '../core/anim/clipBuilder'
-import { templateById } from '../core/anim/library/templates'
+import { templateById, animAvailable } from '../core/anim/library/templates'
+import type { BodyTemplate } from '../core/rig/types'
+
+function isAvailable (id: string, body: BodyTemplate): boolean {
+  const t = templateById(id)
+  return t !== undefined && animAvailable(t, body)
+}
 import { exportCreatureGlb, ExportError, type ExportResult } from '../core/export/glbExport'
 import { History } from '../core/history'
 import { weightColors } from '../viewer/weightColors'
@@ -492,7 +498,8 @@ export function updateAnim (id: string, patch: Partial<AnimSetting>): void {
 }
 
 export function setAllSelected (selected: boolean): void {
-  set({ anims: get().anims.map(a => ({ ...a, selected })), dirty: true })
+  const body = getTemplate(get().bodyType)
+  set({ anims: get().anims.map(a => ({ ...a, selected: selected && isAvailable(a.id, body) })), dirty: true })
 }
 
 export function togglePlay (): void {
@@ -553,7 +560,8 @@ export function deletePreset (name: string): void {
 
 /** Builds the export clips (speed baked in) for the selected animations. */
 export function exportClips (): Array<{ clip: AnimationClip, name: string, loop: boolean }> {
-  return get().anims.filter(a => a.selected).map(a => ({ clip: clipFor(a, a.speed)!, name: a.name, loop: a.loop })).filter(c => c.clip !== null)
+  const body = getTemplate(get().bodyType)
+  return get().anims.filter(a => a.selected && isAvailable(a.id, body)).map(a => ({ clip: clipFor(a, a.speed)!, name: a.name, loop: a.loop })).filter(c => c.clip !== null)
 }
 
 export async function exportCurrentGlb (download = true): Promise<ExportResult | null> {

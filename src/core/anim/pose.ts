@@ -25,10 +25,17 @@ export class PoseFrame {
     this.rot = new Array(n).fill(null)
     this.pos = new Array(n).fill(null)
     this.scl = new Array(n).fill(null)
+    this.applyBase()
   }
 
   reset (): void {
     this.rot.fill(null); this.pos.fill(null); this.scl.fill(null)
+    this.applyBase()
+  }
+
+  /** Base pose shared by every animation (e.g. T-pose arms lowered); later rotations apply on top. */
+  private applyBase (): void {
+    for (const l of this.info.limbs) if (l.relax !== undefined) this.rot[l.bones[0]] = l.relax.clone()
   }
 
   rotate (bone: number | null | undefined, axis: Vector3, angle: number): this {

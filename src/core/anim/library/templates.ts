@@ -2,7 +2,8 @@ import type { ClipSpec } from '../clipBuilder'
 import type { PoseFrame } from '../pose'
 import type { RigInfo } from '../rigInfo'
 import { DEG, TAU, damped, keys, periodicNoise, smoothstep, wave } from '../curves'
-import { arms, breathe, chainWave, defaultPhases, fins, gait, legs, neckAndHead, spread, tailWave, torso, wings } from './layers'
+import { arms, bodyAxis, bodyWave, breathe, defaultPhases, fins, flap, gait, legs, neckAndHead, spread, tailWave, torso, wings } from './layers'
+import type { BodyTemplate } from '../../rig/types'
 
 export type AnimCategory = 'Idle' | 'Movement' | 'Combat' | 'Other'
 
@@ -20,6 +21,8 @@ export interface AnimationTemplate {
   loop: boolean
   /** One of the five core animations (Idle, Walk, Attack, Hurt, Faint). */
   core?: boolean
+  /** Body feature the animation needs; it is hidden for body types without it. */
+  requires?: 'wings'
   create: (info: RigInfo, p: AnimParams) => ClipSpec
 }
 
@@ -36,22 +39,43 @@ function walkCycle (info: RigInfo): number {
 function hasLegs (info: RigInfo): boolean { return legs(info).length > 0 }
 function isLimbless (info: RigInfo): boolean { return legs(info).length === 0 && arms(info).length === 0 }
 
-/** Undulating locomotion for legless bodies (serpents, fish, blobs). */
+/** Undulating locomotion for legless bodies: slither (serpents), swim (fish) or squash-hop (blobs). */
 function undulate (f: PoseFrame, info: RigInfo, t: number, period: number, amp: number): void {
-  const body = [...torso(info), ...info.tail]
-  if (body.length >= 3) {
-    chainWave(f, body, t, period, amp, 'Y', 1.2, 0.6)
-    spread(f, info.neck, 'Y', -amp * 0.5 * wave(t, period, 0.25))
+  const axis = bodyAxis(info).filter(b => b.sign !== 0)
+  if (axis.length >= 3) {
+    if (info.locomotion === 'swimmer') {
+      // Fish: the head stays steady, the back half and tail do most of the work.
+      bodyWave(f, info, t, period, amp * 1.8, { wavelengths: 0.75, envelope: s => 0.12 + 0.88 * s * s })
+    } else {
+      bodyWave(f, info, t, period, amp, { wavelengths: 1.4, envelope: s => 0.45 + 0.55 * s })
+    }
   } else {
     // Blob: squash & stretch hop.
     const s = Math.max(0, wave(t, period))
     if (info.pelvis !== null) f.move(info.pelvis, 0, s * info.metrics.size * 0.12 * amp, 0)
-    for (const b of [...info.body, ...(info.pelvis !== null ? [info.pelvis] : [])]) {
+    for (const b of info.body) {
       const q = 1 + 0.25 * amp * wave(t, period, 0.25)
       f.scale(b, 1 / Math.sqrt(q), q, 1 / Math.sqrt(q))
     }
+    if (info.head !== null) f.pitch(info.head, 0.3 * amp * wave(t, period, 0.4))
   }
   for (const fin of fins(info)) f.raise(fin, amp * 0.6 * wave(t, period * 0.5, fin.sign > 0 ? 0 : 0.5))
+}
+
+/** Seconds per wing beat: big wings beat slower. */
+function wingPeriod (info: RigInfo): number {
+  const w = wings(info)
+  const len = w.length > 0 ? w.reduce((a, l) => a + l.length, 0) / w.length : 0.5
+  return Math.min(1.4, Math.max(0.35, 0.55 * Math.sqrt(Math.max(len, 1e-3) / 0.6)))
+}
+
+/** Legs pulled up under / behind the body while airborne. */
+function tuckLegs (f: PoseFrame, info: RigInfo, amount: number): void {
+  for (const l of legs(info)) {
+    if (Math.abs(l.dir.y) < 0.5) { f.raise(l, 0.3 * amount); continue }
+    f.swing(l, (l.group === 'front' ? 0.25 : -0.7) * amount)
+    f.flex(l, 1, (l.group === 'front' ? 1.0 : 0.6) * amount)
+  }
 }
 
 function idleLayer (f: PoseFrame, info: RigInfo, t: number, I: number, duration: number): void {
@@ -248,6 +272,55 @@ export const ANIMATION_TEMPLATES: AnimationTemplate[] = [
     }
   },
   {
+    id: 'fly',
+    name: 'Fly',
+    category: 'Movement',
+    loop: true,
+    requires: 'wings',
+    description: 'Flapping flight in place (move the creature in your game code).',
+    create: (info, { intensity: I }) => {
+      const period = wingPeriod(info)
+      return {
+        duration: period * 2,
+        loop: true,
+        frame: (f, t) => {
+          const stroke = flap(f, info, t, period, 0.7 * I)
+          if (info.pelvis !== null) f.move(info.pelvis, 0, -0.03 * info.metrics.size * stroke * I, 0)
+          tuckLegs(f, info, 1)
+          for (const a of arms(info)) { f.swing(a, 0.3); f.flex(a, 1, 0.8) }
+          spread(f, torso(info), 'X', 0.04 * stroke * I)
+          spread(f, info.neck, 'X', -0.05 * stroke * I)
+          tailWave(f, info, t, period * 2, 0.15 * I, 'X')
+        }
+      }
+    }
+  },
+  {
+    id: 'glide',
+    name: 'Glide',
+    category: 'Movement',
+    loop: true,
+    requires: 'wings',
+    description: 'Soaring with outstretched wings, banking gently.',
+    create: (info, { intensity: I }) => ({
+      duration: 4,
+      loop: true,
+      frame: (f, t) => {
+        const bank = wave(t, 4)
+        f.roll(info.root, -0.15 * bank * I)
+        for (const w of wings(info)) {
+          f.raise(w, (0.12 + 0.05 * wave(t, 2, w.sign > 0 ? 0 : 0.5) + 0.06 * bank * w.sign) * I)
+          for (let j = 1; j < w.bones.length; j++) f.rotate(w.bones[j], w.raiseAxis, -0.04 * j * I)
+        }
+        tuckLegs(f, info, 1)
+        for (const a of arms(info)) { f.swing(a, 0.3); f.flex(a, 1, 0.8) }
+        spread(f, neckAndHead(info), 'Y', 0.12 * bank * I)
+        tailWave(f, info, t, 4, 0.2 * I)
+        if (info.pelvis !== null) f.move(info.pelvis, 0, 0.02 * info.metrics.size * wave(t, 4, 0.25) * I, 0)
+      }
+    })
+  },
+  {
     id: 'jump',
     name: 'Jump',
     category: 'Movement',
@@ -299,6 +372,7 @@ export const ANIMATION_TEMPLATES: AnimationTemplate[] = [
           for (const w of wings(info)) f.raise(w, (0.6 * pre - 0.2 * impact) * I)
           for (const a of arms(info)) f.raise(a, 0.4 * impact * I)
           for (const b of info.body) f.scale(b, 1 + 0.2 * impact * I, 1 - 0.25 * impact * I, 1 + 0.2 * impact * I)
+          if (info.locomotion === 'blob' && info.head !== null) f.pitch(info.head, 0.25 * I * damped(t, 0.1, 3, 5))
         }
       }
     }
@@ -347,10 +421,16 @@ export const ANIMATION_TEMPLATES: AnimationTemplate[] = [
           for (const a of arms(info)) { f.swing(a, (-0.4 * w + 1.1 * l) * I); f.flex(a, 1, (0.9 * w + 0.1 * l) * I) }
           for (const wg of wings(info)) { f.raise(wg, (0.6 * w - 0.2 * l) * I); f.swing(wg, 0.4 * l * I) }
           spread(f, info.tail, 'X', (0.2 * w + 0.4 * l) * I)
-          if (isLimbless(info)) {
-            const body = [...torso(info), ...info.tail]
-            spread(f, body, 'Y', 0)
-            spread(f, info.neck, 'X', (-0.6 * w + 0.5 * l) * I)
+          if (isLimbless(info) && info.locomotion !== 'blob') {
+            // Strike: rear the front of the body up in an S, then lunge forward and down.
+            const front = [...torso(info).slice(-3), ...info.neck]
+            spread(f, front, 'X', (-0.9 * w + 0.7 * l) * I)
+            if (info.head !== null) f.pitch(info.head, (0.5 * w - 0.2 * l) * I)
+            spread(f, info.tail, 'Y', 0.3 * w * I)
+          }
+          if (info.locomotion === 'blob') {
+            for (const b of info.body) f.scale(b, 1 + 0.15 * w * I - 0.1 * l * I, 1 - 0.2 * w * I + 0.15 * l * I, 1 + 0.15 * w * I + 0.1 * l * I)
+            if (info.head !== null) f.pitch(info.head, (-0.2 * w + 0.35 * l) * I)
           }
         }
       }
@@ -501,7 +581,9 @@ export const ANIMATION_TEMPLATES: AnimationTemplate[] = [
     create: (info, { intensity: I }) => {
       const m = info.metrics
       const finalRoll = Math.min(1.45, 1.4 * Math.max(0.6, I))
-      const upright = arms(info).length > 0 || (legs(info).length === 2)
+      // Humanoids fall onto their back; everything else (tailed bipeds, birds, quadrupeds...) onto its side.
+      const upright = info.locomotion === 'biped' && info.tail.length === 0 && legs(info).length === 2
+      const blob = info.locomotion === 'blob'
       return {
         duration: 2.3,
         loop: false,
@@ -511,6 +593,13 @@ export const ANIMATION_TEMPLATES: AnimationTemplate[] = [
           const fall = keys(t, [[0, 0], [1.0, 0], [1.55, 1, 'in'], [1.72, 0.93, 'out'], [1.9, 1, 'in'], [2.3, 1]])
           const limp = keys(t, [[0, 0], [1.4, 0], [1.8, 1], [2.3, 1]])
           const roll = finalRoll * fall
+          if (blob) {
+            // Blobs wobble, then melt into a puddle.
+            for (const b of info.body) f.scale(b, 1 + 0.45 * fall * I, 1 - 0.6 * Math.min(1, fall * I), 1 + 0.45 * fall * I)
+            if (info.head !== null) { f.pitch(info.head, 0.3 * stagger); f.roll(info.head, 0.4 * limp) }
+            if (info.pelvis !== null) f.roll(info.pelvis, 0.1 * stagger * I)
+            return
+          }
           if (upright) {
             // Bipeds / humanoids fall backward onto their back.
             const pitchBack = -1.35 * fall
@@ -538,12 +627,10 @@ export const ANIMATION_TEMPLATES: AnimationTemplate[] = [
           if (info.jaw !== null) f.pitch(info.jaw, -0.2 * limp)
           spread(f, info.tail, 'X', -0.35 * limp)
           spread(f, info.tail, 'Y', 0.2 * stagger)
-          for (const w of wings(info)) { f.raise(w, 0.3 * stagger - 0.3 * limp); f.fold(w, -0.2 * limp) }
+          // Wings fold back along the body as it goes down.
+          for (const w of wings(info)) { f.raise(w, 0.3 * stagger - 0.25 * buckle); f.fold(w, 1.45 * buckle) }
           for (const a of info.antennae) spread(f, a, 'X', 0.5 * limp)
-          if (isLimbless(info)) {
-            spread(f, [...torso(info), ...info.tail], 'Y', 0.6 * limp)
-            for (const b of info.body) f.scale(b, 1 + 0.3 * fall, 1 - 0.45 * fall, 1 + 0.3 * fall)
-          }
+          if (isLimbless(info)) spread(f, [...torso(info), ...info.tail], 'Y', 0.6 * limp)
         }
       }
     }
@@ -644,6 +731,14 @@ function turn (info: RigInfo, { intensity: I }: AnimParams, dir: 1 | -1): ClipSp
 export function templateById (id: string): AnimationTemplate | undefined {
   return ANIMATION_TEMPLATES.find(a => a.id === id)
 }
+
+/** Whether an animation makes sense for a body type (e.g. Fly needs wings). */
+export function animAvailable (anim: AnimationTemplate, body: BodyTemplate): boolean {
+  if (anim.requires === 'wings') return body.bones.some(b => b.limb?.kind === 'wing')
+  return true
+}
+
+
 
 export const CORE_ANIMATIONS = ANIMATION_TEMPLATES.filter(a => a.core === true).map(a => a.id)
 

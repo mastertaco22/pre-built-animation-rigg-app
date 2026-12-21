@@ -14,6 +14,9 @@ animations are dedicated to the public domain under **CC0 1.0 Universal**:
 > up their copyright and allowing reusers to distribute, remix, adapt, and build
 > upon the material in any medium or format, even for commercial purposes.
 
+`public/samples/beetle.glb` and `public/samples/slime.glb` are original models made for this
+project from simple shapes (`tools/samples/make-samples.mjs`), and are also released under CC0.
+
 When a sample is imported, Creature Animation Studio removes its original
 skeleton and builds a new rig. The original Mesh2Motion animations are not used.
 

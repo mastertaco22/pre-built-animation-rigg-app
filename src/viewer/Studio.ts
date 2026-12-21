@@ -1,5 +1,5 @@
 import {
-  ACESFilmicToneMapping, AmbientLight, AnimationMixer, Box3, Color, DirectionalLight, Float32BufferAttribute,
+  ACESFilmicToneMapping, AmbientLight, BufferAttribute, AnimationMixer, Box3, Color, DirectionalLight, Float32BufferAttribute,
   GridHelper, Group, HemisphereLight, LoopOnce, LoopRepeat, Mesh, MeshBasicMaterial, MeshStandardMaterial,
   PCFSoftShadowMap, PerspectiveCamera, Plane, Raycaster, Scene, ShadowMaterial, PlaneGeometry, SRGBColorSpace,
   Vector2, Vector3, WebGLRenderer, type AnimationAction, type AnimationClip, type Material, type SkinnedMesh
@@ -58,6 +58,8 @@ export class Studio {
   private interaction: 'markers' | 'paint' | 'bones' | 'none' = 'markers'
   private originalMaterials = new Map<Mesh, Material | Material[]>()
   private weightMaterial: MeshBasicMaterial | null = null
+  /** The model's own vertex-color attribute, kept while the weight view borrows "color". */
+  private readonly originalColors = new Map<Mesh, BufferAttribute | undefined>()
   private xray = false
   private wireframe = false
   private resizeObserver: ResizeObserver
@@ -150,6 +152,7 @@ export class Studio {
 
   private clearDisplay (): void {
     this.restoreMaterials()
+    this.originalColors.clear()
     this.displayGroup.clear()
     this.staticMeshes = []
     this.creature = null
@@ -252,15 +255,23 @@ export class Studio {
   setWeightColors (colors: Float32Array[] | null): void {
     if (colors === null) {
       this.restoreMaterials()
-      for (const m of this.skinnedMeshes) m.geometry.deleteAttribute('color')
+      // Put back the model's own vertex colors (if it had any).
+      for (const [m, attr] of this.originalColors) {
+        if (attr !== undefined) m.geometry.setAttribute('color', attr)
+        else m.geometry.deleteAttribute('color')
+      }
+      this.originalColors.clear()
       this.applyMaterialModes()
       return
     }
     if (this.weightMaterial === null) this.weightMaterial = new MeshBasicMaterial({ vertexColors: true })
     this.skinnedMeshes.forEach((m, i) => {
       if (!this.originalMaterials.has(m)) this.originalMaterials.set(m, m.material)
+      if (!this.originalColors.has(m)) this.originalColors.set(m, m.geometry.getAttribute('color') as BufferAttribute | undefined)
       const attr = m.geometry.getAttribute('color')
-      if (attr !== undefined && attr.array.length === colors[i].length) { (attr.array as Float32Array).set(colors[i]); attr.needsUpdate = true } else m.geometry.setAttribute('color', new Float32BufferAttribute(colors[i], 3))
+      if (attr !== undefined && attr !== this.originalColors.get(m) && attr.array.length === colors[i].length) {
+        (attr.array as Float32Array).set(colors[i]); attr.needsUpdate = true
+      } else m.geometry.setAttribute('color', new Float32BufferAttribute(colors[i], 3))
       m.material = this.weightMaterial!
     })
     this.applyMaterialModes()

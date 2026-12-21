@@ -108,3 +108,72 @@ export function gait (f: PoseFrame, info: RigInfo, t: number, p: GaitParams): vo
   }
   spread(f, torso(info), 'Y', -p.sway * 0.8 * Math.sin(TAU * t / p.cycle))
 }
+
+export interface BodyAxisBone {
+  bone: number
+  /** 0 at the front of the body (head), 1 at the tail tip. */
+  s: number
+  /** Fraction of the body length this bone covers. */
+  frac: number
+  /** +1 for bones whose children lie toward the head, -1 toward the tail, 0 for the pelvis. */
+  sign: number
+}
+
+/**
+ * The bones along the body's main axis (head, neck, spine, pelvis, tail) ordered from the head
+ * to the tail tip, with their position along the body. Works whatever bone is the hierarchy root.
+ */
+export function bodyAxis (info: RigInfo): BodyAxisBone[] {
+  const bones = info.rig.bones
+  const len = (i: number): number => Math.hypot(bones[i].tail[0] - bones[i].head[0], bones[i].tail[1] - bones[i].head[1], bones[i].tail[2] - bones[i].head[2])
+  const front = [...(info.head !== null ? [info.head] : []), ...[...info.neck].reverse(), ...[...info.spine].reverse()]
+  const ordered: Array<{ bone: number, sign: number, length: number }> = []
+  for (const b of front) ordered.push({ bone: b, sign: 1, length: len(b) })
+  if (info.pelvis !== null) ordered.push({ bone: info.pelvis, sign: 0, length: 0 })
+  for (const b of info.tail) ordered.push({ bone: b, sign: -1, length: len(b) })
+  const total = ordered.reduce((a, o) => a + o.length, 0)
+  if (total <= 0) return []
+  // Pivot of a forward bone is its head (the end toward the tail); of a tail bone its head too (toward the pelvis).
+  let acc = 0
+  const out: BodyAxisBone[] = []
+  for (const o of ordered) {
+    if (o.sign > 0) { acc += o.length; out.push({ bone: o.bone, s: acc / total, frac: o.length / total, sign: 1 }) } else if (o.sign === 0) {
+      out.push({ bone: o.bone, s: acc / total, frac: 0, sign: 0 })
+    } else { out.push({ bone: o.bone, s: acc / total, frac: o.length / total, sign: -1 }); acc += o.length }
+  }
+  return out
+}
+
+/**
+ * A curvature wave that travels from head to tail along the whole body (snake slither, fish swim).
+ * `amp` ≈ the largest heading change of a body section in radians; `wavelengths` = waves visible
+ * along the body; `envelope` shapes the amplitude from head (s=0) to tail (s=1).
+ */
+export function bodyWave (
+  f: PoseFrame, info: RigInfo, t: number, period: number, amp: number,
+  opts: { wavelengths?: number, axis?: 'X' | 'Y', envelope?: (s: number) => number } = {}
+): void {
+  const wl = opts.wavelengths ?? 1
+  const env = opts.envelope ?? ((s: number) => 0.35 + 0.65 * s)
+  const axis = AXES[opts.axis ?? 'Y']
+  for (const b of bodyAxis(info)) {
+    if (b.sign === 0 || b.frac === 0) continue
+    const k = amp * TAU * wl * b.frac * env(b.s) * Math.sin(TAU * (t / period - b.s * wl))
+    f.rotate(b.bone, axis, b.sign * k)
+  }
+}
+
+/** Wing flap: down-stroke is faster than the up-stroke; outer wing segments trail behind. */
+export function flap (f: PoseFrame, info: RigInfo, t: number, period: number, amp: number): number {
+  const u = ((t / period) % 1 + 1) % 1
+  // Asymmetric stroke: up for 60% of the cycle, down for 40%. Value +1 = wings up, -1 = down.
+  const stroke = u < 0.6 ? -Math.cos(Math.PI * u / 0.6) : Math.cos(Math.PI * (u - 0.6) / 0.4)
+  for (const w of wings(info)) {
+    f.raise(w, amp * stroke)
+    f.swing(w, 0.12 * amp * Math.sin(TAU * u))
+    // Outer segments lag: bend them against the stroke direction.
+    const lag = Math.sin(TAU * (u - 0.12))
+    for (let j = 1; j < w.bones.length; j++) f.rotate(w.bones[j], w.raiseAxis, -0.25 * amp * lag * j)
+  }
+  return stroke
+}

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useStudio } from '../state/store'
 import { selectAnimation, updateAnim, setAllSelected, listPresets, savePreset, applyPreset, deletePreset, session } from '../state/controller'
-import { ANIMATION_TEMPLATES, type AnimCategory } from '../core/anim/library/templates'
+import { ANIMATION_TEMPLATES, animAvailable, type AnimCategory } from '../core/anim/library/templates'
+import { getTemplate } from '../core/rig/templates'
 import { Section, Slider, Toggle, Button, Hint } from './widgets'
 
 const CATEGORIES: AnimCategory[] = ['Idle', 'Movement', 'Combat', 'Other']
@@ -10,7 +11,9 @@ export function RightPanel () {
   const anims = useStudio(s => s.anims)
   const active = useStudio(s => s.activeAnim)
   const rigReady = useStudio(s => s.rig.status === 'ready' || s.rig.status === 'stale')
-  const selectedCount = anims.filter(a => a.selected).length
+  const body = getTemplate(useStudio(s => s.bodyType))
+  const available = ANIMATION_TEMPLATES.filter(t => animAvailable(t, body))
+  const selectedCount = anims.filter(a => a.selected && available.some(t => t.id === a.id)).length
   const activeSetting = anims.find(a => a.id === active)
   const activeTpl = ANIMATION_TEMPLATES.find(t => t.id === active)
   return (
@@ -25,7 +28,7 @@ export function RightPanel () {
           {CATEGORIES.map(cat => (
             <div key={cat} className="anim-group">
               <div className="anim-group-title">{cat}</div>
-              {ANIMATION_TEMPLATES.filter(t => t.category === cat).map(t => {
+              {available.filter(t => t.category === cat).map(t => {
                 const a = anims.find(x => x.id === t.id)!
                 return (
                   <div key={t.id} className={`anim-item ${active === t.id ? 'active' : ''}`} onClick={() => selectAnimation(t.id)} title={t.description} data-testid={`anim-${t.id}`}>

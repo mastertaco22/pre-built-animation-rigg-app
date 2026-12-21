@@ -2,6 +2,8 @@ import { Quaternion, Vector3 } from 'three'
 import type { LimbGroup, LimbKind, RigData } from '../rig/types'
 import type { Side } from '../types'
 import { boneWorldRotation } from '../rig/skeleton'
+import { getTemplate } from '../rig/templates'
+import type { BodyTemplate } from '../rig/types'
 
 export const FORWARD = new Vector3(0, 0, 1)
 export const UP = new Vector3(0, 1, 0)
@@ -27,6 +29,12 @@ export interface LimbChain {
   foldAxis: Vector3
   /** For joint i (bone i, i >= 1): rotating by +angle increases that joint's natural bend. */
   flexAxes: Vector3[]
+  /**
+   * Arms modelled sideways (T-pose / wide A-pose) are lowered to hang beside the body in every
+   * animation. This rotation (creature space, applied first) does that; swing/raise/fold axes
+   * are computed for the lowered arm.
+   */
+  relax?: Quaternion
 }
 
 export interface RigMetrics {
@@ -44,6 +52,8 @@ export interface RigMetrics {
 
 export interface RigInfo {
   rig: RigData
+  /** Locomotion family of the body template the rig was built from. */
+  locomotion: BodyTemplate['locomotion']
   byName: Map<string, number>
   root: number
   pelvis: number | null
@@ -119,9 +129,17 @@ export function analyzeRig (rig: RigData, extra?: Partial<RigMetrics>): RigInfo 
     const bones = [...list].sort((a, c) => (rig.bones[a].limbSegment ?? 0) - (rig.bones[c].limbSegment ?? 0))
     const first = rig.bones[bones[0]]
     const info = first.limb!
-    const dir = boneDir(rig, bones[0])
+    const restDir = boneDir(rig, bones[0])
     const sign = first.side === 'L' ? 1 : first.side === 'R' ? -1 : 0
     const outward = new Vector3(sign === 0 ? 1 : sign, 0, 0)
+    let dir = restDir
+    let relax: Quaternion | undefined
+    if (info.kind === 'arm' && sign !== 0 && restDir.dot(UP.clone().negate()) < Math.cos(50 * Math.PI / 180) && Math.abs(restDir.x) > 0.5) {
+      // Sideways arm: hang it down, slightly away from the body.
+      const target = new Vector3(0.22 * sign, -1, 0.05).normalize()
+      relax = new Quaternion().setFromUnitVectors(restDir, target)
+      dir = target
+    }
     let length = 0
     bones.forEach(bi => { const b = rig.bones[bi]; length += vecOf(b.tail).distanceTo(vecOf(b.head)) })
     const swingAxis = axisToward(dir, FORWARD, new Vector3(-1, 0, 0))
@@ -140,7 +158,7 @@ export function analyzeRig (rig: RigData, extra?: Partial<RigMetrics>): RigInfo 
         flexAxes.push(axisToward(l, prefer, new Vector3(1, 0, 0)))
       }
     }
-    limbs.push({ id, kind: info.kind, group: info.group, side: first.side, sign, order: info.order, bones, length, dir, swingAxis, raiseAxis, foldAxis, flexAxes })
+    limbs.push({ id, kind: info.kind, group: info.group, side: first.side, sign, order: info.order, bones, length, dir, swingAxis, raiseAxis, foldAxis, flexAxes, relax })
   }
 
   // Metrics
@@ -156,7 +174,8 @@ export function analyzeRig (rig: RigData, extra?: Partial<RigMetrics>): RigInfo 
   const legs = limbs.filter(l => l.kind === 'leg')
   const legLength = legs.length > 0 ? legs.reduce((s, l) => s + l.length, 0) / legs.length : Math.max(pelvisPos.y, size * 0.1)
   const metrics: RigMetrics = {
-    hipHeight: Math.max(pelvisPos.y, size * 0.02),
+    // Blobs pivot at their base; use their body height so hops and squashes scale with the creature.
+    hipHeight: Math.max(pelvisPos.y, size * (getTemplate(rig.templateId).locomotion === 'blob' ? 0.45 : 0.02)),
     size,
     bodyLength: Math.max(pelvisPos.distanceTo(headPos), size * 0.1),
     bodyHalfWidth: extra?.bodyHalfWidth ?? Math.max((maxX - minX) * 0.25, size * 0.05),
@@ -165,7 +184,7 @@ export function analyzeRig (rig: RigData, extra?: Partial<RigMetrics>): RigInfo 
   }
 
   return {
-    rig, byName, root, pelvis, spine, neck,
+    rig, locomotion: getTemplate(rig.templateId).locomotion, byName, root, pelvis, spine, neck,
     head: headIdx >= 0 ? headIdx : null,
     jaw: jawIdx >= 0 ? jawIdx : null,
     tail, body, antennae, ears, limbs, restWorld, metrics

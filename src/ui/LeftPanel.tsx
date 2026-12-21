@@ -21,7 +21,9 @@ const SAMPLES: Array<{ file: string, label: string, body: string }> = [
   { file: 'bird.glb', label: 'Bird', body: 'bird' },
   { file: 'snake.glb', label: 'Snake', body: 'serpent' },
   { file: 'spider.glb', label: 'Spider', body: 'spider' },
-  { file: 'shark.glb', label: 'Shark', body: 'fish' }
+  { file: 'shark.glb', label: 'Shark', body: 'fish' },
+  { file: 'beetle.glb', label: 'Beetle', body: 'insect' },
+  { file: 'slime.glb', label: 'Slime', body: 'blob' }
 ]
 
 const FORWARD_OPTIONS: Array<{ label: string, yaw: number }> = [
@@ -122,19 +124,6 @@ function ImportSection ({ open }: { open: boolean }) {
   )
 }
 
-/** Body types that are planned but whose templates are not written yet. Shown disabled. */
-const PLANNED_BODIES = [
-  { id: 'humanoid', name: 'Humanoid', icon: '🧍' },
-  { id: 'biped', name: 'Biped creature', icon: '🦖' },
-  { id: 'dragon', name: 'Dragon', icon: '🐉' },
-  { id: 'bird', name: 'Bird', icon: '🐦' },
-  { id: 'serpent', name: 'Serpent', icon: '🐍' },
-  { id: 'insect', name: 'Insect', icon: '🐜' },
-  { id: 'spider', name: 'Spider', icon: '🕷️' },
-  { id: 'fish', name: 'Fish', icon: '🐟' },
-  { id: 'blob', name: 'Blob', icon: '🫧' }
-]
-
 function BodySection ({ open }: { open: boolean }) {
   const bodyType = useStudio(s => s.bodyType)
   const model = useStudio(s => s.model)
@@ -154,13 +143,6 @@ function BodySection ({ open }: { open: boolean }) {
           >
             <span className="body-icon">{t.icon}</span>
             <span>{t.name}</span>
-          </button>
-        ))}
-        {PLANNED_BODIES.filter(b => !TEMPLATES.some(t => t.id === b.id)).map(b => (
-          <button key={b.id} className="body-card planned" disabled title={`${b.name}: not available yet (planned)`} data-testid={`body-${b.id}`}>
-            <span className="body-icon">{b.icon}</span>
-            <span>{b.name}</span>
-            <span className="soon">coming soon</span>
           </button>
         ))}
       </div>

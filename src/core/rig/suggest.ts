@@ -2,6 +2,10 @@ import { Box3, Vector3 } from 'three'
 import type { BodyTemplate, MarkerPositions } from './types'
 import type { Vec3 } from '../types'
 import type { CollisionMesh } from '../util/CollisionMesh'
+import {
+  ShapeProbe, refineAlongBody, refineBiped, refineBird, refineBlob, refineFins, refineHumanoid, refineMultiLeg,
+  refineQuadrupedBody, refineWings
+} from './refine'
 
 export interface Bounds { min: Vec3, max: Vec3 }
 
@@ -34,7 +38,21 @@ export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh
   const out: MarkerPositions = {}
   for (const m of template.markers) out[m.id] = guessToPoint(m.guess, b)
 
-  if (template.locomotion === 'quadruped') refineQuadruped(out, pos, b)
+  const probe = new ShapeProbe(pos, b)
+  const hw = (b.max[0] - b.min[0]) / 2
+  const len = b.max[2] - b.min[2]
+  switch (template.id) {
+    case 'quadruped': refineQuadruped(out, pos, b); break
+    case 'humanoid': refineHumanoid(out, probe); break
+    case 'biped': refineBiped(out, probe); break
+    case 'dragon': refineQuadrupedBody(out, probe, Math.min(hw * 0.3, len * 0.2)); refineWings(out, probe); break
+    case 'bird': refineBird(out, probe); refineWings(out, probe); break
+    case 'serpent': refineAlongBody(out, probe, ['head', 'neck', 'body_1', 'body_2', 'body_3'], 'snout', 'tail_tip'); break
+    case 'fish': refineAlongBody(out, probe, ['head', 'body', 'tail_base'], 'snout', 'tail_tip'); refineFins(out, probe); break
+    case 'insect': refineAlongBody(out, probe, ['head', 'thorax', 'abdomen_base'], 'mouth', 'abdomen_tip', 0.08); refineMultiLeg(out, probe, ['l1', 'l2', 'l3'], 'thorax'); break
+    case 'spider': refineAlongBody(out, probe, ['thorax', 'abdomen'], 'eyes', 'spinnerets', 0.12); refineMultiLeg(out, probe, ['l1', 'l2', 'l3', 'l4'], 'thorax'); break
+    case 'blob': refineBlob(out, probe); break
+  }
 
   // Re-center inside the mesh.
   for (const m of template.markers) {

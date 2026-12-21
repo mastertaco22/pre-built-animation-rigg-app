@@ -2,7 +2,8 @@
 
 Rig and animate a 3D creature in your browser, then export one `.glb` file that
 works in **Godot 4**. It runs on your own computer with no cloud services,
-accounts or paid APIs.
+accounts or paid APIs. Ten body types are included: quadruped, humanoid, biped creature, dragon,
+bird, serpent, insect, spider, fish and blob.
 
 The workflow:
 
@@ -58,15 +59,41 @@ npm run build
 
 Shortcuts: `Ctrl+Z` / `Ctrl+Y` undo/redo, `Space` play/pause, `F` frame the creature.
 
-### Animation library (quadruped)
+### Body types
+
+| Body type | Markers | Sample | Notes |
+|---|---|---|---|
+| Quadruped | 19 | Fox, Dog, Cat, Horse | Four legs, neck, tail. |
+| Humanoid | 19 | Human | T-pose or A-pose. Arms modelled sideways are lowered to hang beside the body in every animation. |
+| Biped creature | 21 | Kaiju | Two legs, arms and a tail (dinosaurs, lizard-folk). |
+| Dragon | 27 | Dragon | Quadruped plus two 3-segment wings; long neck and tail. |
+| Bird | 21 | Bird | Two legs, two wings, beak, tail feathers. |
+| Serpent | 7 | Snake | Markers along the body from head to tail. |
+| Insect | 27 | Beetle | Six legs, antennae, abdomen. |
+| Spider | 28 | Spider | Eight legs numbered front to back. |
+| Fish | 9 | Shark | Side-to-side swimming tail, pectoral fins. |
+| Blob | 3 | Slime | Squash & stretch instead of limbs. |
+
+With *Symmetry* on you only place the left side, so the right-side markers follow. Every body type
+gets a first guess from simple shape analysis (feet from the lowest points, hands, wing tips and
+leg tips from the outermost points). Check it, and drag whatever is off.
+
+### Animation library
 
 Core: **Idle, Walk, Attack, Hurt, Faint**.
 Also: Idle_Breathe, Idle_Look, Idle_Tail, Idle_Fidget, Run, Jump, Land, Turn_Left, Turn_Right,
-Bite, Claw_Swipe, Charge, Special_Attack, Victory, Sleep, Wake_Up.
+Bite, Claw_Swipe, Charge, Special_Attack, Victory, Sleep, Wake_Up, plus **Fly** and **Glide** for
+creatures with wings.
 
 The animations are procedural templates, not fixed keyframes. They are generated from your
 creature's skeleton: leg length, body length, hip height and the direction each joint bends.
-A short-legged dog and a tall horse therefore get strides that fit their bodies.
+A short-legged dog and a tall horse therefore get strides that fit their bodies. The same
+template adapts to each body type:
+
+* Walk is a four-beat walk for quadrupeds and a left/right step for bipeds.
+* Insects use a tripod gait, and spiders alternate their legs.
+* Serpents slither with a wave from head to tail, and fish sweep their tail.
+* Blobs hop with squash and stretch.
 
 ### Using the export in Godot 4
 
@@ -87,7 +114,7 @@ error is shown.
 ## Tests
 
 ```bash
-npm test             # unit/pipeline tests: rig → skin → 21 clips → GLB → Khronos glTF validator
+npm test             # pipeline tests for all 10 body types: rig → skin → every clip → GLB → Khronos glTF validator
 npm run typecheck    # TypeScript
 npm run test:e2e     # drives the real app in Chromium: import, drag, undo, rig, play, export, validate
 npm run test:godot   # loads exported files in a real Godot 4 engine (headless)
@@ -100,25 +127,32 @@ npm run test:godot   # loads exported files in a real Godot 4 engine (headless)
   Then it loads it through the editor importer: one `Skeleton3D`, skinned mesh, one `AnimationPlayer`,
   each clip with real bone motion, and the correct loop mode.
 
-Last verified with Godot **4.7 stable** (headless, Linux). The sample fox passed both checks with all 21 clips.
+Last verified with Godot **4.7 stable** (headless, Linux). All ten body-type sample exports passed both
+checks, with every clip moving bones (21 clips each, 23 for winged creatures).
 
 ---
 
 ## What works now, and limitations
 
-**Working:** import of GLB/GLTF/FBX/OBJ; the full quadruped workflow; automatic bone-heat skinning
-in a background worker; weight view and paint brush; undo/redo; symmetry; 21 procedural
-animations with speed, intensity and loop settings; presets; validated GLB export for Godot 4.
+**Working:** import of GLB/GLTF/FBX/OBJ. The full workflow works for all ten body types. Automatic
+bone-heat skinning runs in a background worker. You also get:
+
+* a weight view and paint brush, undo/redo and symmetry;
+* 21 procedural animations (23 with wings), each with speed, intensity and loop settings;
+* presets;
+* validated GLB export for Godot 4.
 
 **Not done yet / limitations (honest list):**
 
-* Only the **Quadruped** body type is available. Humanoid, Biped creature, Dragon, Bird, Serpent,
-  Insect, Spider, Fish and Blob are the next phase. Their buttons show "coming soon" and don't pretend to work.
 * There is no saving and reopening of projects, no batch import or batch export yet (planned for phase 8).
   Your animation presets are saved in the browser.
 * **Existing rigs are replaced.** If a model already has a skeleton, the mesh is frozen in its bind
   pose and a new rig is built. Existing animations in the file are not kept.
 * **Morph targets / blend shapes** are removed from the export.
+* Marker suggestions are heuristics tuned on the samples. Unusual poses (a coiled snake, a spider
+  with tucked legs, folded wings) need more manual dragging.
+* Fish swim side to side; dolphins and whales, which swim up and down, will look like fish.
+* Wings are rigged as a single chain each, so feathers and membranes bend with it.
 * Automatic weights need a reasonably clean mesh. Separate loose parts (eyes, armor pieces) get weights from the nearest
   bone. Very thin or intersecting parts may need a few brush strokes.
 * Animations are procedural and stay on the spot (no root motion). Move the creature in your game code.

@@ -99,18 +99,26 @@ func _check(root: Node, imported: bool) -> void:
 		ap.play(n)
 		ap.seek(0.0, true)
 		var max_delta := 0.0
+		var max_move := 0.0
 		var rest := []
+		var rest_pos := []
+		var rest_scl := []
 		for i in skel.get_bone_count():
 			rest.append(skel.get_bone_pose_rotation(i))
+			rest_pos.append(skel.get_bone_pose_position(i))
+			rest_scl.append(skel.get_bone_pose_scale(i))
 		var steps := 8
 		for s in range(1, steps + 1):
 			ap.seek(anim.length * float(s) / steps, true)
 			for i in skel.get_bone_count():
 				max_delta = max(max_delta, skel.get_bone_pose_rotation(i).angle_to(rest[i]))
-		print("ANIM: %s length=%.3f tracks=%d loop=%s max_rot_change=%.3f rad" % [n, anim.length, anim.get_track_count(), loop_str, max_delta])
+				# Position and squash/stretch count as motion too (e.g. blobs that only scale).
+				max_move = max(max_move, skel.get_bone_pose_position(i).distance_to(rest_pos[i]))
+				max_move = max(max_move, (skel.get_bone_pose_scale(i) - rest_scl[i]).length())
+		print("ANIM: %s length=%.3f tracks=%d loop=%s max_rot_change=%.3f rad max_move=%.3f" % [n, anim.length, anim.get_track_count(), loop_str, max_delta, max_move])
 		if anim.get_track_count() == 0:
 			fail("animation %s has no tracks" % n)
-		if max_delta < 1e-4 and not n.begins_with("RESET"):
+		if max_delta < 1e-4 and max_move < 1e-4 and not n.begins_with("RESET"):
 			fail("animation %s does not move any bone" % n)
 		ap.stop()
 

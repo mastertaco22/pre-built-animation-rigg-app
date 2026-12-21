@@ -51,7 +51,12 @@ export function buildRig (template: BodyTemplate, markers: MarkerPositions, opts
       const from = def.tail.from !== undefined ? resolvePoint(def.tail.from, markers, opts.size) : head
       const parentLen = parentIndex >= 0 ? boneLength(bones[parentIndex]) : opts.size
       const len = Math.max(def.tail.scale * parentLen, minLen * 4)
-      tail = from.clone().addScaledVector(new Vector3(...def.tail.dir).normalize(), len)
+      let dir: Vector3
+      if (def.tail.dir === 'continue') {
+        const pb = parentIndex >= 0 ? bones[parentIndex] : null
+        dir = pb !== null ? new Vector3(...pb.tail).sub(new Vector3(...pb.head)).normalize() : new Vector3(0, 1, 0)
+      } else dir = new Vector3(...def.tail.dir).normalize()
+      tail = from.clone().addScaledVector(dir, len)
     } else {
       tail = resolvePoint(def.tail, markers, opts.size)
     }
