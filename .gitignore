@@ -1,0 +1,9 @@
+node_modules
+dist
+*.log
+.vite
+test-output
+tools/godot/project/.godot
+tools/godot/project/*.glb
+tools/godot/project/*.import
+tools/godot/bin
