@@ -1,0 +1,72 @@
+# Third-party notices
+
+## Mesh2Motion — sample models (CC0 1.0)
+
+The sample creatures in `public/samples/` (fox, horse, dog, cat, dragon, bird,
+snake, spider, shark, kaiju, human) come from the Mesh2Motion project
+(https://github.com/scottpetrovic/mesh2motion-app). Its 3D models, rigs and
+animations are dedicated to the public domain under **CC0 1.0 Universal**:
+
+> All 3d models, blend files, rigs, animations
+>
+> CC0 1.0 Universal
+> By marking the work with a CC0 public domain dedication, the creator is giving
+> up their copyright and allowing reusers to distribute, remix, adapt, and build
+> upon the material in any medium or format, even for commercial purposes.
+
+When a sample is imported, Creature Animation Studio removes its original
+skeleton and builds a new rig. The original Mesh2Motion animations are not used.
+
+## Mesh2Motion — software (MIT)
+
+No Mesh2Motion source files are copied into this project. Two ideas from it are
+used here in our own code: snapping a marker to the middle of the mesh along the
+view ray, and the joint-marker workflow. The Mesh2Motion software license is
+reproduced here as a courtesy:
+
+```
+MIT License
+
+Copyright (c) 2025 Scott Petrovic
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Algorithm credit
+
+Automatic skin weights use the "bone heat" method from Ilya Baran and Jovan
+Popović, *Automatic Rigging and Animation of 3D Characters*, SIGGRAPH 2007
+(the method used by Pinocchio and Blender's "Automatic Weights"). This is a new
+implementation written for this project.
+
+## npm dependencies
+
+The app is bundled with these libraries. Their full license texts are in
+`node_modules/<package>/LICENSE` after `npm install`.
+
+| Package | License |
+|---|---|
+| three (three.js, incl. GLTFLoader/GLTFExporter/FBXLoader/OBJLoader/OrbitControls) | MIT |
+| three-mesh-bvh | MIT |
+| react, react-dom | MIT |
+| zustand | MIT |
+| jszip | MIT (dual-licensed MIT / GPLv3; used under MIT) |
+
+Development-only tools (not shipped in the app): Vite, Vitest, TypeScript (Apache-2.0),
+@vitejs/plugin-react, jsdom, and the Khronos `gltf-validator` (Apache-2.0).
