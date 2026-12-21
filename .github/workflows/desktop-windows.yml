@@ -40,14 +40,6 @@ jobs:
         shell: pwsh
         run: Get-ChildItem release -File | Format-Table Name, Length
 
-      - name: Keep the files as a workflow artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: CreatureAnimationStudio-windows
-          path: |
-            release/CreatureAnimationStudio-*.exe
-          if-no-files-found: error
-
       - name: Publish on the "desktop-latest" release
         shell: pwsh
         env:
