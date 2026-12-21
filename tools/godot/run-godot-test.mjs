@@ -58,6 +58,9 @@ for (const file of files) {
   console.log(ed.out.split('\n').filter(l => /^(MODE|ANIM|FAIL|RESULT)/.test(l)).join('\n'))
   rmSync(local, { force: true })
   rmSync(local + '.import', { force: true })
+  // The importer extracts embedded textures next to the file (e.g. fox_0.png); remove them too.
+  const stem = name.replace(/\.glb$/i, '')
+  for (const f of readdirSync(project)) if (f.startsWith(stem + '_') && /\.png(\.import)?$/.test(f)) rmSync(join(project, f), { force: true })
   if (!rtPass || !edPass) {
     failed++
     if (!rtPass && !/RESULT/.test(rt.out)) console.log(rt.out.slice(-3000))

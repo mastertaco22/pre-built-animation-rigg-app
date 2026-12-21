@@ -7,3 +7,4 @@ tools/godot/project/.godot
 tools/godot/project/*.glb
 tools/godot/project/*.import
 tools/godot/bin
+tools/godot/project/*.png
