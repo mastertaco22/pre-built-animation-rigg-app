@@ -16,7 +16,22 @@ The workflow:
 
 ---
 
-## Install and run (Windows 11)
+## Desktop app for Windows (easiest)
+
+Download it from the repository's **Releases** page, under **Desktop app (latest)**:
+
+* `CreatureAnimationStudio-Setup-<version>.exe` is an installer. It adds Start menu and desktop shortcuts.
+* `CreatureAnimationStudio-<version>-portable.exe` needs no install. Just double-click it.
+
+The app runs fully offline. The files are not code-signed, so Windows SmartScreen may say
+"Windows protected your PC": click **More info** → **Run anyway**. Saving and exporting opens the
+normal Windows *Save as* dialog.
+
+A GitHub Actions workflow (`.github/workflows/desktop-windows.yml`) builds these files on Windows on every push.
+To build them yourself on Windows, follow the steps below, then run `npm run dist:win`. The files appear in `release/`.
+`npm run desktop` builds and opens the desktop app without packaging it.
+
+## Run from source (Windows 11)
 
 1. Install **Node.js 22 LTS or newer** from https://nodejs.org (use the default options).
 2. Download this project (green **Code** button → *Download ZIP*, then unzip it), or clone it with Git.
@@ -195,6 +210,7 @@ src/core/project    .creature project files, headless auto-rig / export for batc
 src/viewer          Three.js viewport (markers, bones, weights, playback)
 src/state           app state (zustand), controller, projects/queue
 src/ui              React panels
+electron            desktop app shell (Electron) and icon
 tests/unit          pipeline tests (Vitest + Khronos glTF validator)
 tests/e2e           browser end-to-end test
 tools/godot         headless Godot 4 verification project + runner

@@ -70,6 +70,7 @@ The app is bundled with these libraries. Their full license texts are in
 | react, react-dom | MIT |
 | zustand | MIT |
 | jszip | MIT (dual-licensed MIT / GPLv3; used under MIT) |
+| Electron (desktop app only; includes Chromium and Node.js) | MIT. The packaged app ships Electron's `LICENSE.electron.txt` and Chromium's `LICENSES.chromium.html`. |
 
 Development-only tools (not shipped in the app): Vite, Vitest, TypeScript (Apache-2.0),
-@vitejs/plugin-react, jsdom, and the Khronos `gltf-validator` (Apache-2.0).
+@vitejs/plugin-react, jsdom, electron-builder (MIT), and the Khronos `gltf-validator` (Apache-2.0).

@@ -16,7 +16,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "node tests/e2e/run-e2e.mjs",
-    "test:godot": "node tools/godot/run-godot-test.mjs"
+    "test:godot": "node tools/godot/run-godot-test.mjs",
+    "desktop": "npm run build && electron .",
+    "desktop:dev": "electron .",
+    "dist:win": "npm run build && electron-builder --win --x64 --publish never"
   },
   "dependencies": {
     "jszip": "^3.10.2",
@@ -32,10 +35,65 @@
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "gltf-validator": "^2.0.0-dev.3.10",
     "jsdom": "^31.3.0",
     "typescript": "~6.0.3",
     "vite": "^8.4.5",
     "vitest": "^5.1.2"
+  },
+  "main": "electron/main.cjs",
+  "author": "Creature Animation Studio",
+  "build": {
+    "appId": "local.creature-animation-studio",
+    "productName": "Creature Animation Studio",
+    "artifactName": "CreatureAnimationStudio-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/main.cjs",
+      "electron/icon.png",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "electron/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Creature Animation Studio",
+      "artifactName": "CreatureAnimationStudio-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "CreatureAnimationStudio-${version}-portable.${ext}"
+    },
+    "linux": {
+      "target": [
+        "dir"
+      ],
+      "icon": "electron/icon.png"
+    }
   }
 }
