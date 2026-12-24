@@ -17,7 +17,7 @@ animations are dedicated to the public domain under **CC0 1.0 Universal**:
 `public/samples/beetle.glb` and `public/samples/slime.glb` are original models made for this
 project from simple shapes (`tools/samples/make-samples.mjs`), and are also released under CC0.
 
-When a sample is imported, Creature Animation Studio removes its original
+When a sample is opened, Creature Auto Rigger removes its original
 skeleton and builds a new rig. The original Mesh2Motion animations are not used.
 
 ## Mesh2Motion — software (MIT)
@@ -58,6 +58,14 @@ Popović, *Automatic Rigging and Animation of 3D Characters*, SIGGRAPH 2007
 (the method used by Pinocchio and Blender's "Automatic Weights"). This is a new
 implementation written for this project.
 
+## FBX format
+
+The binary FBX writer (`src/core/export/fbx/`) is original code. Its layout follows the
+publicly documented structure of FBX 7.4 binary files, as also written by Blender's
+`io_scene_fbx` exporter. No Blender source code is copied. A few fixed values (the
+file-identifier and footer bytes that every FBX file must contain) are the same constants
+Blender uses, so that FBX readers accept the files.
+
 ## npm dependencies
 
 The app is bundled with these libraries. Their full license texts are in
@@ -74,3 +82,4 @@ The app is bundled with these libraries. Their full license texts are in
 
 Development-only tools (not shipped in the app): Vite, Vitest, TypeScript (Apache-2.0),
 @vitejs/plugin-react, jsdom, electron-builder (MIT), and the Khronos `gltf-validator` (Apache-2.0).
+The optional checks use Godot (MIT) and Blender (GPL); neither is bundled.

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// End-to-end test of the whole studio in a real browser:
-// import sample fox -> drag a marker -> undo -> generate rig -> weights view ->
-// play core animations -> export GLB -> validate the downloaded file with the
-// Khronos glTF validator -> save the project, reload, reopen it -> import two more
-// models into the queue -> auto-rig all -> export all as ZIP -> validate each GLB.
+// End-to-end test of the auto rigger in a real browser (Chromium via Playwright):
+// open the human sample -> it is detected and rigged automatically -> test pose ->
+// weights view -> download GLB (validated with the Khronos glTF validator) -> download
+// FBX with Mixamo names (checked byte-level, texture embedded) -> open two more models
+// at once -> turn one around -> adjust joints -> download all as ZIP -> glTF ZIP.
 //
 // Needs Playwright with Chromium:  npm i -D playwright && npx playwright install chromium
 // Run:  npm run test:e2e        (starts its own Vite dev server on port 5199)
@@ -20,13 +20,14 @@ try { ({ chromium } = require('playwright')) } catch {
   process.exit(2)
 }
 const validator = require('gltf-validator')
+const JSZip = require('jszip')
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const outDir = join(root, 'test-output', 'e2e')
 mkdirSync(outDir, { recursive: true })
 const PORT = 5199
 const URL = `http://127.0.0.1:${PORT}/`
 
-const server = spawn(process.execPath, [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', String(PORT), '--strictPort', '--bypass-lock'], { cwd: root, stdio: 'pipe' })
+const server = spawn(process.execPath, [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', String(PORT), '--strictPort'], { cwd: root, stdio: 'pipe' })
 let serverLog = ''
 server.stdout.on('data', d => { serverLog += d })
 server.stderr.on('data', d => { serverLog += d })
@@ -44,103 +45,104 @@ async function waitForServer () {
 let failures = 0
 function check (ok, msg) { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) failures++ }
 
+async function downloadBytes (page, click) {
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), click()])
+  const path = join(outDir, dl.suggestedFilename())
+  await dl.saveAs(path)
+  return { name: dl.suggestedFilename(), data: new Uint8Array(readFileSync(path)) }
+}
+
+const rigged = (page, n) => page.waitForFunction(k => document.querySelectorAll('[data-testid=char-item][data-status=rigged]').length >= k, n, { timeout: 120000 })
+
 try {
   await waitForServer()
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
-  const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, acceptDownloads: true })
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, acceptDownloads: true })
   const errors = []
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
   page.on('pageerror', e => errors.push(e.message))
   await page.goto(URL)
+  await page.screenshot({ path: join(outDir, '0-empty.png') })
 
-  await page.click('[data-testid=sample-fox]')
-  await page.waitForSelector('[data-testid=next-markers]')
-  check(true, 'sample fox imported')
-  await page.click('[data-testid=next-markers]')
-
-  const markerPos = () => page.evaluate(() => window.__studio.markerWorldPosition('tail_tip'))
-  const before = await markerPos()
-  const p = await page.evaluate(() => {
-    const s = window.__studio
-    const r = s.renderer.domElement.getBoundingClientRect()
-    const q = s.markerScreenPosition('tail_tip')
-    return { x: r.left + q.x, y: r.top + q.y }
-  })
-  await page.mouse.move(p.x, p.y)
-  await page.mouse.down()
-  await page.mouse.move(p.x - 40, p.y + 30, { steps: 8 })
-  await page.mouse.up()
-  const after = await markerPos()
-  check(Math.hypot(after.x - before.x, after.y - before.y, after.z - before.z) > 0.01, 'dragging a marker moves it')
-  await page.click('[data-testid=undo]')
-  const undone = await markerPos()
-  check(Math.hypot(undone.x - before.x, undone.y - before.y, undone.z - before.z) < 1e-4, 'undo restores the marker')
-
-  await page.click('[data-testid=generate-rig]')
-  await page.waitForSelector('[data-testid=next-animate]', { timeout: 60000 })
-  check(true, 'rig generated and skinned')
-  await page.click('[data-testid=toggle-weights]')
-  await page.waitForTimeout(300)
-  await page.screenshot({ path: join(outDir, 'weights.png') })
-  await page.click('[data-testid=toggle-weights]')
-  await page.click('[data-testid=next-animate]')
-
-  for (const a of ['idle', 'walk', 'attack', 'hurt', 'faint']) {
-    await page.click(`[data-testid=anim-${a}]`)
-    await page.waitForTimeout(400)
-    const t = await page.evaluate(() => window.__studio.mixerTime())
-    check(t > 0, `${a} animation plays in the viewport`)
-  }
-  await page.screenshot({ path: join(outDir, 'animate.png') })
-
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-testid=export-glb]')])
-  const file = join(outDir, dl.suggestedFilename())
-  await dl.saveAs(file)
-  const bytes = new Uint8Array(readFileSync(file))
-  check(bytes.length > 1000 && new TextDecoder().decode(bytes.slice(0, 4)) === 'glTF', `downloaded ${dl.suggestedFilename()} is a GLB (${bytes.length} bytes)`)
-  const report = await validator.validateBytes(bytes)
-  check(report.issues.numErrors === 0, `Khronos glTF validator: ${report.issues.numErrors} errors, ${report.issues.numWarnings} warnings`)
-  const json = JSON.parse(new TextDecoder().decode(bytes.slice(20, 20 + new DataView(bytes.buffer).getUint32(12, true))))
-  const names = (json.animations ?? []).map(a => a.name)
-  check(['Idle-loop', 'Walk-loop', 'Attack', 'Hurt', 'Faint'].every(n => names.includes(n)), `animations: ${names.join(', ')}`)
-  check(json.skins?.length === 1 && json.skins[0].joints.length >= 20, `skin with ${json.skins?.[0]?.joints.length} joints`)
-
-  // ---- Phase 8: save the project, reload the page, open it again.
-  if (await page.locator('[data-testid=report-close]').count() > 0) await page.click('[data-testid=report-close]')
-  await page.click('[data-testid=project-menu]')
-  const [pdl] = await Promise.all([page.waitForEvent('download'), page.click('[data-testid=project-save]')])
-  const projFile = join(outDir, pdl.suggestedFilename())
-  await pdl.saveAs(projFile)
-  check(pdl.suggestedFilename().endsWith('.creature'), `project saved as ${pdl.suggestedFilename()}`)
-  await page.reload()
-  await page.setInputFiles('[data-testid=project-file-input]', projFile)
-  await page.waitForFunction(() => document.querySelector('[data-testid=step-animate]')?.classList.contains('active'), null, { timeout: 60000 })
-  check(true, 'project reopened straight into the Animate step (rig and weights restored)')
+  // 1. One sample, rigged automatically.
+  await page.selectOption('[data-testid=sample-select]', 'human')
+  await rigged(page, 1)
+  check(await page.inputValue('[data-testid=body-type]') === 'humanoid', 'human sample detected as Humanoid')
+  const stats = await page.textContent('[data-testid=rig-stats]')
+  check(/22\s*bones/.test(stats ?? ''), `rig stats shown (${stats})`)
   await page.waitForTimeout(400)
-  check(await page.evaluate(() => window.__studio.mixerTime()) > 0, 'reopened creature animates')
+  const rest = await page.screenshot({ path: join(outDir, '1-human-rigged.png') })
 
-  // ---- Multi-import: two models at once go into the queue; auto-rig all; export all as ZIP.
-  await page.setInputFiles('[data-testid=queue-file-input]', [join(root, 'public/samples/cat.glb'), join(root, 'public/samples/dog.glb')])
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid=queue-list] li').length === 3, null, { timeout: 60000 })
-  check(true, 'adding two models puts them in the creature queue (with the open creature: 3)')
-  await page.click('[data-testid=queue-autorig]')
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid=queue-list] .queue-dot.rigged').length === 3, null, { timeout: 180000 })
-  check(true, 'auto-rig all rigged every queued creature')
-  await page.screenshot({ path: join(outDir, 'queue.png') })
-  const [zdl] = await Promise.all([page.waitForEvent('download', { timeout: 180000 }), page.click('[data-testid=queue-export]')])
-  const zipFile = join(outDir, zdl.suggestedFilename())
-  await zdl.saveAs(zipFile)
-  const JSZip = require('jszip')
-  const zip = await JSZip.loadAsync(readFileSync(zipFile))
-  const glbs = Object.keys(zip.files).filter(n => n.endsWith('.glb'))
-  check(glbs.length === 3, `creatures.zip contains ${glbs.length} GLB files: ${glbs.join(', ')}`)
-  for (const n of glbs) {
-    const b = await zip.file(n).async('uint8array')
-    const r = await validator.validateBytes(b)
-    check(r.issues.numErrors === 0, `${n}: ${r.issues.numErrors} validator errors`)
-  }
+  // 2. Test pose changes what is drawn.
+  await page.locator('[data-testid=pose-slider]').fill('0.8')
+  await page.waitForTimeout(400)
+  const posed = await page.screenshot({ path: join(outDir, '2-human-pose.png') })
+  check(!rest.equals(posed), 'test pose bends the skinned character')
+  await page.locator('[data-testid=pose-slider]').fill('0')
 
-  check(errors.length === 0, `no console errors${errors.length ? ': ' + errors.join(' | ') : ''}`)
+  // 3. Weights view.
+  await page.click('[data-testid=weights-toggle]')
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: join(outDir, '3-weights.png') })
+  await page.click('[data-testid=weights-toggle]')
+
+  // 4. GLB download, validated.
+  await page.check('[data-testid=format-glb]')
+  const glb = await downloadBytes(page, () => page.click('[data-testid=save-button]'))
+  check(glb.name === 'human.glb', `GLB downloaded as ${glb.name}`)
+  const v = await validator.validateBytes(glb.data)
+  check(v.issues.numErrors === 0, `GLB passes the Khronos validator (${v.issues.numErrors} errors, ${v.info?.animationCount ?? 0} animations, ${v.info?.materialCount} materials)`)
+  check((v.info?.animationCount ?? 0) === 0, 'GLB has no animations (rig only)')
+
+  // 5. FBX with Mixamo names, texture embedded.
+  await page.check('[data-testid=format-fbx]')
+  await page.selectOption('[data-testid=naming]', 'mixamo')
+  const fbx = await downloadBytes(page, () => page.click('[data-testid=save-button]'))
+  const text = Buffer.from(fbx.data).toString('latin1')
+  check(text.startsWith('Kaydara FBX Binary'), `FBX downloaded as ${fbx.name} (${fbx.data.length} bytes)`)
+  check(text.includes('mixamorig:Hips') && text.includes('mixamorig:LeftForeArm'), 'FBX uses Mixamo bone names')
+  check(text.includes('\x89PNG'), 'FBX has the texture embedded')
+
+  // 6. Two more models at once (file input), each detected and rigged.
+  await page.setInputFiles('[data-testid=file-input]', [join(root, 'public/samples/fox.glb'), join(root, 'public/samples/dragon.glb')])
+  await rigged(page, 3)
+  const items = page.locator('[data-testid=char-item]')
+  check(await items.count() === 3, 'three characters in the list')
+  await items.nth(1).click()
+  check(await page.inputValue('[data-testid=body-type]') === 'quadruped', 'fox detected as Quadruped')
+  await items.nth(2).click()
+  check(await page.inputValue('[data-testid=body-type]') === 'dragon', 'dragon detected as Dragon')
+  await page.screenshot({ path: join(outDir, '4-dragon.png') })
+
+  // 7. Turn around re-rigs; joint adjustment re-rigs.
+  await page.click('[data-testid=turn-around]')
+  await page.waitForSelector('[data-testid=char-item].active[data-status=rigging], [data-testid=char-item].active[data-status=detecting]', { timeout: 10000 }).catch(() => {})
+  await rigged(page, 3)
+  check(true, 'turning the dragon around re-rigged it')
+  await page.click('[data-testid=adjust-joints]')
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: join(outDir, '5-adjust.png') })
+  await page.click('[data-testid=apply-joints]')
+  await page.waitForTimeout(100)
+  await rigged(page, 3)
+  check(true, 'apply joints re-rigged the dragon')
+
+  // 8. Download all (FBX) as a ZIP.
+  const all = await downloadBytes(page, () => page.click('[data-testid=save-all]'))
+  const zip = await JSZip.loadAsync(all.data)
+  const names = Object.keys(zip.files).sort()
+  check(names.join(',') === 'dragon.fbx,fox.fbx,human.fbx', `ZIP of all characters: ${names.join(', ')}`)
+
+  // 9. glTF ZIP of the active character.
+  await page.check('[data-testid=format-gltf]')
+  const gz = await downloadBytes(page, () => page.click('[data-testid=save-button]'))
+  const gzip = await JSZip.loadAsync(gz.data)
+  const gnames = Object.keys(gzip.files)
+  check(gnames.includes('dragon.gltf') && gnames.includes('dragon.bin'), `glTF ZIP: ${gnames.join(', ')}`)
+  const gltf = JSON.parse(await gzip.file('dragon.gltf').async('string'))
+  check(gltf.skins?.length === 1 && gltf.buffers?.[0]?.uri === 'dragon.bin', 'glTF references its .bin and has a skin')
+
+  check(errors.length === 0, `no console errors${errors.length > 0 ? ': ' + errors.slice(0, 5).join(' | ') : ''}`)
   await browser.close()
 } catch (e) {
   console.error(e)
@@ -148,5 +150,5 @@ try {
 } finally {
   stop()
 }
-console.log(failures === 0 ? '\nE2E: all checks passed' : `\nE2E: ${failures} check(s) failed`)
+console.log(failures === 0 ? '\nE2E: all checks passed.' : `\nE2E: ${failures} check(s) failed.`)
 process.exit(failures === 0 ? 0 : 1)

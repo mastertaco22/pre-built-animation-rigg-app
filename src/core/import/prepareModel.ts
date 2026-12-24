@@ -98,7 +98,7 @@ export function prepareModel (root: Object3D): PreparedModel {
   if (meshes.length === 0) {
     throw new ImportError('No 3D mesh was found in this file.', 'The file loaded, but it only contains empty nodes, cameras, lights or lines.')
   }
-  if (hadSkeleton) warnings.push('This model already had a skeleton. It was removed so a new creature rig can be built.')
+  if (hadSkeleton) warnings.push("The model's existing skeleton was removed; the new rig replaces it.")
   if (hadMorphs) warnings.push('Morph targets / blend shapes were removed (not supported yet).')
   if (skippedOther > 0) warnings.push(`${skippedOther} line/point object(s) were ignored.`)
 

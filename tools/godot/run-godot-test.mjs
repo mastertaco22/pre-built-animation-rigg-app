@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// Verifies exported creature GLB files inside a real Godot 4 engine (headless).
+// Verifies rigged character files (GLB and FBX) inside a real Godot 4 engine (headless).
 //
 // Usage:
-//   GODOT_BIN=/path/to/godot node tools/godot/run-godot-test.mjs [file.glb ...]
+//   GODOT_BIN=/path/to/godot node tools/godot/run-godot-test.mjs [file.glb|file.fbx ...]
 //   (on Windows: set GODOT_BIN=C:\Godot\Godot_v4.x-stable_win64_console.exe)
 //
-// With no files it checks every .glb in test-output/ (written by `npm test`).
+// With no files it checks every .glb and .fbx in test-output/ (written by `npm test`).
 // Each file is checked twice:
-//   1. runtime: loaded with GLTFDocument, the way a game would load user content;
+//   1. runtime: loaded with GLTFDocument / FBXDocument, the way a game loads user content;
 //   2. editor import: copied into tools/godot/project, imported by the Godot editor,
-//      and the imported scene is checked (clip names without "-loop", loop mode on).
+//      and the imported scene is checked.
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, readdirSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -28,10 +28,10 @@ if (!godot || !existsSync(godot)) {
 let files = process.argv.slice(2).map(f => resolve(f))
 if (files.length === 0) {
   const dir = join(repo, 'test-output')
-  files = existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.glb')).map(f => join(dir, f)) : []
+  files = existsSync(dir) ? readdirSync(dir).filter(f => /\.(glb|gltf|fbx)$/i.test(f)).map(f => join(dir, f)) : []
 }
 if (files.length === 0) {
-  console.error('No .glb files given and none in test-output/. Run `npm test` first.')
+  console.error('No .glb/.gltf/.fbx files given and none in test-output/. Run `npm test` first.')
   process.exit(2)
 }
 
@@ -46,21 +46,21 @@ for (const file of files) {
   const name = basename(file)
   console.log(`\n=== ${name} ===`)
   // 1) Runtime load.
-  const rt = run(['--headless', '--path', project, '--script', 'res://check_creature.gd', '--', file])
+  const rt = run(['--headless', '--path', project, '--script', 'res://check_rig.gd', '--', file])
   const rtPass = /RESULT: PASS/.test(rt.out)
-  console.log(rt.out.split('\n').filter(l => /^(MODE|SKELETONS|BONES|MESH|ANIM|FAIL|RESULT|WARN)/.test(l)).join('\n'))
+  console.log(rt.out.split('\n').filter(l => /^(MODE|SKELETONS|BONES|SKINNED|FAIL|RESULT|WARN)/.test(l)).join('\n'))
   // 2) Editor import.
   const local = join(project, name)
   copyFileSync(file, local)
   run(['--headless', '--path', project, '--import'])
-  const ed = run(['--headless', '--path', project, '--script', 'res://check_creature.gd', '--', `res://${name}`, '--imported'])
+  const ed = run(['--headless', '--path', project, '--script', 'res://check_rig.gd', '--', `res://${name}`, '--imported'])
   const edPass = /RESULT: PASS/.test(ed.out)
-  console.log(ed.out.split('\n').filter(l => /^(MODE|ANIM|FAIL|RESULT)/.test(l)).join('\n'))
+  console.log(ed.out.split('\n').filter(l => /^(MODE|BONES|SKINNED|FAIL|RESULT)/.test(l)).join('\n'))
   rmSync(local, { force: true })
   rmSync(local + '.import', { force: true })
   // The importer extracts embedded textures next to the file (e.g. fox_0.png); remove them too.
-  const stem = name.replace(/\.glb$/i, '')
-  for (const f of readdirSync(project)) if (f.startsWith(stem + '_') && /\.png(\.import)?$/.test(f)) rmSync(join(project, f), { force: true })
+  const stem = name.replace(/\.(glb|fbx)$/i, '')
+  for (const f of readdirSync(project)) if (f.startsWith(stem + '_') && /\.(png|jpg|jpeg)(\.import)?$/.test(f)) rmSync(join(project, f), { force: true })
   if (!rtPass || !edPass) {
     failed++
     if (!rtPass && !/RESULT/.test(rt.out)) console.log(rt.out.slice(-3000))

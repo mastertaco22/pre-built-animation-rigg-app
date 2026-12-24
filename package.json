@@ -1,8 +1,8 @@
 {
-  "name": "creature-animation-studio",
+  "name": "creature-auto-rigger",
   "private": true,
-  "version": "0.1.0",
-  "description": "Beginner-friendly 3D creature rigging and animation studio that exports animated GLB files for Godot 4.",
+  "version": "0.2.0",
+  "description": "Desktop auto rigger: detects what kind of character a 3D model is, rigs and skins it, and saves GLB, FBX or glTF.",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -16,6 +16,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "node tests/e2e/run-e2e.mjs",
+    "test:electron": "node tests/e2e/run-electron.mjs",
     "test:godot": "node tools/godot/run-godot-test.mjs",
     "desktop": "npm run build && electron .",
     "desktop:dev": "electron .",
@@ -44,11 +45,11 @@
     "vitest": "^5.1.2"
   },
   "main": "electron/main.cjs",
-  "author": "Creature Animation Studio",
+  "author": "Creature Auto Rigger",
   "build": {
-    "appId": "local.creature-animation-studio",
-    "productName": "Creature Animation Studio",
-    "artifactName": "CreatureAnimationStudio-${version}-${arch}.${ext}",
+    "appId": "local.creature-auto-rigger",
+    "productName": "Creature Auto Rigger",
+    "artifactName": "CreatureAutoRigger-${version}-${arch}.${ext}",
     "directories": {
       "output": "release",
       "buildResources": "electron"
@@ -57,6 +58,7 @@
       "dist/**/*",
       "!dist/**/*.map",
       "electron/main.cjs",
+      "electron/preload.cjs",
       "electron/icon.png",
       "package.json",
       "!node_modules/**/*"
@@ -85,11 +87,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Creature Animation Studio",
-      "artifactName": "CreatureAnimationStudio-Setup-${version}.${ext}"
+      "shortcutName": "Creature Auto Rigger",
+      "artifactName": "CreatureAutoRigger-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "CreatureAnimationStudio-${version}-portable.${ext}"
+      "artifactName": "CreatureAutoRigger-${version}-portable.${ext}"
     },
     "linux": {
       "target": [

@@ -46,9 +46,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = 'desktop-latest'
-          $notes = "Windows desktop app built from $env:GITHUB_REF_NAME ($env:GITHUB_SHA).`n`n* **CreatureAnimationStudio-Setup-*.exe**: installer (Start menu + desktop shortcut).`n* **CreatureAnimationStudio-*-portable.exe**: no install, just run it.`n`nThe files are not code-signed, so Windows SmartScreen may warn: click *More info* then *Run anyway*."
+          $notes = "Creature Auto Rigger for Windows, built from $env:GITHUB_REF_NAME ($env:GITHUB_SHA).`n`n* **CreatureAutoRigger-Setup-*.exe**: installer (Start menu + desktop shortcut).`n* **CreatureAutoRigger-*-portable.exe**: no install, just run it.`n`nThe files are not code-signed, so Windows SmartScreen may warn: click *More info* then *Run anyway*."
           gh release delete $tag --cleanup-tag --yes 2>$null
           $global:LASTEXITCODE = 0
-          gh release create $tag --title 'Desktop app (latest)' --notes $notes --target $env:GITHUB_SHA --prerelease
-          $files = Get-ChildItem release -Filter CreatureAnimationStudio-*.exe | ForEach-Object { $_.FullName }
+          gh release create $tag --title 'Creature Auto Rigger (Windows, latest)' --notes $notes --target $env:GITHUB_SHA --prerelease
+          $files = Get-ChildItem release -Filter CreatureAutoRigger-*.exe | ForEach-Object { $_.FullName }
           gh release upload $tag $files --clobber

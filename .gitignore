@@ -9,3 +9,5 @@ tools/godot/project/*.import
 tools/godot/bin
 tools/godot/project/*.png
 release/
+tools/godot/project/*.fbx
+tools/godot/project/*.gltf

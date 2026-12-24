@@ -5,7 +5,7 @@ import { C, center } from './helpers'
 export const blob: BodyTemplate = {
   id: 'blob',
   name: 'Blob',
-  description: 'Limbless round creatures: slimes, jellies, ghosts, balls with eyes. Animations use squash & stretch.',
+  description: 'Limbless round creatures: slimes, jellies, ghosts, balls with eyes.',
   icon: '🫧',
   ready: true,
   locomotion: 'blob',

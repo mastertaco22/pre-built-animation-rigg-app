@@ -1,4 +1,4 @@
-import type { BodyTemplate } from '../types'
+import type { BodyTemplate, BoneDef } from '../types'
 import { C, center, limbBones, pair } from './helpers'
 
 /**
@@ -34,9 +34,25 @@ export const humanoid: BodyTemplate = {
     { name: 'chest', parent: 'spine', head: 'chest', tail: 'neck', role: 'chest', side: 'C' },
     { name: 'neck', parent: 'chest', head: 'neck', tail: { lerp: ['neck', 'head', 0.6] }, role: 'neck', side: 'C' },
     { name: 'head', parent: 'neck', head: { lerp: ['neck', 'head', 0.6] }, tail: 'head_top', role: 'head', side: 'C' },
-    ...limbBones('arm_l', 'L', 'chest', ['l_shoulder', 'l_elbow', 'l_wrist'], ['upper', 'lower'], { kind: 'arm', group: 'arm', order: 0 }, { name: 'hand', dir: 'continue', scale: 0.55 }),
-    ...limbBones('arm_r', 'R', 'chest', ['r_shoulder', 'r_elbow', 'r_wrist'], ['upper', 'lower'], { kind: 'arm', group: 'arm', order: 0 }, { name: 'hand', dir: 'continue', scale: 0.55 }),
-    ...limbBones('leg_l', 'L', 'hips', ['l_hip', 'l_knee', 'l_ankle', 'l_toe'], ['upper', 'lower', 'foot'], { kind: 'leg', group: 'rear', order: 0 }),
-    ...limbBones('leg_r', 'R', 'hips', ['r_hip', 'r_knee', 'r_ankle', 'r_toe'], ['upper', 'lower', 'foot'], { kind: 'leg', group: 'rear', order: 0 })
+    // Clavicles: from the base of the neck out to the shoulder joint.
+    { name: 'shoulder_l', parent: 'chest', head: { lerp: ['neck', 'l_shoulder', 0.22] }, tail: 'l_shoulder', role: 'chest', side: 'L' },
+    { name: 'shoulder_r', parent: 'chest', head: { lerp: ['neck', 'r_shoulder', 0.22] }, tail: 'r_shoulder', role: 'chest', side: 'R' },
+    ...limbBones('arm_l', 'L', 'shoulder_l', ['l_shoulder', 'l_elbow', 'l_wrist'], ['upper', 'lower'], { kind: 'arm', group: 'arm', order: 0 }, { name: 'hand', dir: 'continue', scale: 0.55 }),
+    ...limbBones('arm_r', 'R', 'shoulder_r', ['r_shoulder', 'r_elbow', 'r_wrist'], ['upper', 'lower'], { kind: 'arm', group: 'arm', order: 0 }, { name: 'hand', dir: 'continue', scale: 0.55 }),
+    ...legWithToes('l'),
+    ...legWithToes('r')
+  ]
+}
+
+/** Thigh, shin, foot (ankle to the ball of the foot) and toes. */
+function legWithToes (side: 'l' | 'r'): BoneDef[] {
+  const S = side === 'l' ? 'L' : 'R'
+  const leg = limbBones(`leg_${side}`, S, 'hips', [`${side}_hip`, `${side}_knee`, `${side}_ankle`], ['upper', 'lower'], { kind: 'leg', group: 'rear', order: 0 })
+  const info = leg[0].limb!
+  const ball = { lerp: [`${side}_ankle`, `${side}_toe`, 0.62] as [string, string, number] }
+  return [
+    ...leg,
+    { name: `leg_${side}_foot`, parent: `leg_${side}_lower`, head: `${side}_ankle`, tail: ball, role: 'limb', side: S, limb: info },
+    { name: `leg_${side}_toes`, parent: `leg_${side}_foot`, head: ball, tail: `${side}_toe`, role: 'limb', side: S, limb: info }
   ]
 }

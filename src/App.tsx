@@ -1,37 +1,45 @@
 import { useEffect } from 'react'
-import { TopBar } from './ui/TopBar'
-import { LeftPanel } from './ui/LeftPanel'
-import { RightPanel } from './ui/RightPanel'
-import { Timeline } from './ui/Timeline'
+import { Header } from './ui/Header'
+import { CharacterList } from './ui/CharacterList'
 import { Viewport } from './ui/Viewport'
+import { SidePanel } from './ui/SidePanel'
 import { Toasts } from './ui/Toasts'
-import { undo, redo, togglePlay, frameView } from './state/controller'
-import { useStudio } from './state/store'
+import { frameView, hasUnsaved, importFiles } from './state/app'
 
 export function App () {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      const mod = e.ctrlKey || e.metaKey
-      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo() } else if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo() } else if (e.key === ' ') { e.preventDefault(); togglePlay() } else if (e.key.toLowerCase() === 'f') frameView('persp')
+      if (e.key.toLowerCase() === 'f') frameView('persp')
     }
+    // Dropping files anywhere in the window imports them.
+    const onDragOver = (e: DragEvent): void => { e.preventDefault() }
+    const onDrop = (e: DragEvent): void => {
+      e.preventDefault()
+      const files = Array.from(e.dataTransfer?.files ?? [])
+      if (files.length > 0) void importFiles(files)
+    }
+    const onBeforeUnload = (e: BeforeUnloadEvent): void => { if (hasUnsaved()) e.preventDefault() }
     window.addEventListener('keydown', onKey)
-    const onBeforeUnload = (e: BeforeUnloadEvent): void => { if (useStudio.getState().dirty && useStudio.getState().model !== null) e.preventDefault() }
+    window.addEventListener('dragover', onDragOver)
+    window.addEventListener('drop', onDrop)
     window.addEventListener('beforeunload', onBeforeUnload)
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('beforeunload', onBeforeUnload) }
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('dragover', onDragOver)
+      window.removeEventListener('drop', onDrop)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+    }
   }, [])
 
   return (
     <div className="app">
-      <TopBar />
+      <Header />
       <div className="workspace">
-        <LeftPanel />
-        <main className="center">
-          <Viewport />
-          <Timeline />
-        </main>
-        <RightPanel />
+        <CharacterList />
+        <Viewport />
+        <SidePanel />
       </div>
       <Toasts />
     </div>

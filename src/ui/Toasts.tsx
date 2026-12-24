@@ -1,13 +1,16 @@
-import { useStudio, dismissToast } from '../state/store'
+import { dismissToast, showInFolder, useApp, desktop } from '../state/app'
 
 export function Toasts () {
-  const toasts = useStudio(s => s.toasts)
+  const toasts = useApp(s => s.toasts)
   return (
-    <div className="toasts" aria-live="polite">
+    <div className="toasts">
       {toasts.map(t => (
-        <div key={t.id} className={`toast toast-${t.kind}`} onClick={() => dismissToast(t.id)} role="status">
+        <div key={t.id} className={`toast ${t.kind}`} onClick={() => dismissToast(t.id)} data-testid={`toast-${t.kind}`}>
           <strong>{t.text}</strong>
           {t.detail !== undefined && <span>{t.detail}</span>}
+          {t.path !== undefined && desktop !== null && (
+            <button className="link" onClick={e => { e.stopPropagation(); showInFolder(t.path!) }}>Show in folder</button>
+          )}
         </div>
       ))}
     </div>

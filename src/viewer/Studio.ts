@@ -1,7 +1,7 @@
 import {
   ACESFilmicToneMapping, AmbientLight, BufferAttribute, AnimationMixer, Box3, Color, DirectionalLight, Float32BufferAttribute,
   GridHelper, Group, HemisphereLight, LoopOnce, LoopRepeat, Mesh, MeshBasicMaterial, MeshStandardMaterial,
-  PCFSoftShadowMap, PerspectiveCamera, Plane, Raycaster, Scene, ShadowMaterial, PlaneGeometry, SRGBColorSpace,
+  PCFSoftShadowMap, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene, ShadowMaterial, PlaneGeometry, SRGBColorSpace,
   Vector2, Vector3, WebGLRenderer, type AnimationAction, type AnimationClip, type Material, type SkinnedMesh
 } from 'three'
 import { ArrowHelper } from 'three'
@@ -491,6 +491,29 @@ export class Studio {
       if (d < bestD) { bestD = d; best = i }
     })
     return best
+  }
+
+  /**
+   * Bends the skeleton to check the skinning: limbs fold at their joints, chains (spine, neck,
+   * tail) curl. amount in -1..1; 0 is the rest pose.
+   */
+  setTestPose (rig: RigData | null, amount: number): void {
+    if (this.creature === null || rig === null) return
+    this.stop()
+    if (amount !== 0) {
+      const q = new Quaternion()
+      const axis = new Vector3(1, 0, 0)
+      rig.bones.forEach((b, i) => {
+        if (b.parent < 0) return
+        let angle = 0
+        if (b.role === 'limb') angle = (b.limbSegment ?? 0) === 0 ? 0.5 : (b.limbSegment ?? 0) === 1 ? -0.9 : 0.4
+        else if (b.role === 'tail' || b.role === 'spine' || b.role === 'neck' || b.role === 'body' || b.role === 'antenna') angle = 0.25
+        else if (b.role === 'head' || b.role === 'jaw') angle = -0.3
+        if (angle === 0) return
+        this.creature!.skeleton.bones[i].quaternion.multiply(q.setFromAxisAngle(axis, angle * amount))
+      })
+    }
+    this.dirty = true
   }
 
   markerScreenPosition (id: string): { x: number, y: number } | null {

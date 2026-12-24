@@ -1,110 +1,79 @@
 import { useEffect, useRef, useState } from 'react'
 import { Studio } from '../viewer/Studio'
-import { attachStudio, frameView, getStudio } from '../state/controller'
-import { importAny } from '../state/projects'
-import { useStudio } from '../state/store'
-import { getTemplate } from '../core/rig/templates'
+import { attachStudio, frameView, setView, useApp } from '../state/app'
+import { useOpenFiles } from './Header'
 
 export function Viewport () {
-  const hostRef = useRef<HTMLDivElement>(null)
-  const model = useStudio(s => s.model)
-  const view = useStudio(s => s.view)
-  const step = useStudio(s => s.step)
-  const hovered = useStudio(s => s.hoveredMarker)
-  const selected = useStudio(s => s.selectedMarker)
-  const bodyType = useStudio(s => s.bodyType)
-  const rig = useStudio(s => s.rig)
-  const paint = useStudio(s => s.paint)
-  const markers = useStudio(s => s.markers)
-  const [labelPos, setLabelPos] = useState<{ x: number, y: number } | null>(null)
-  const [dragOver, setDragOver] = useState(false)
+  const host = useRef<HTMLDivElement>(null)
+  const view = useApp(s => s.view)
+  const item = useApp(s => s.items.find(i => i.id === s.activeId))
+  const adjusting = useApp(s => s.adjusting)
+  const { input, open } = useOpenFiles('empty-file-input')
+  const [noGl, setNoGl] = useState<string | null>(null)
 
   useEffect(() => {
-    const host = hostRef.current!
-    const studio = new Studio(host)
-    ;(window as any).__studio = studio // handy for debugging and automated tests
+    if (host.current === null) return
+    let studio: Studio
+    try {
+      studio = new Studio(host.current)
+    } catch (e) {
+      // No WebGL (graphics driver problem): rigging and saving still work without the 3D view.
+      setNoGl(e instanceof Error ? e.message : String(e))
+      return
+    }
+    ;(window as any).__studio = studio
     const detach = attachStudio(studio)
     return () => { detach(); studio.dispose() }
   }, [])
 
-  const labelId = hovered ?? selected
-  useEffect(() => {
-    if (labelId === null) { setLabelPos(null); return }
-    let raf = 0
-    const tick = (): void => {
-      setLabelPos(getStudio()?.markerScreenPosition(labelId) ?? null)
-      raf = requestAnimationFrame(tick)
-    }
-    tick()
-    return () => cancelAnimationFrame(raf)
-  }, [labelId, markers])
-
-  const tpl = getTemplate(bodyType)
-  const labelDef = tpl.markers.find(m => m.id === labelId)
-  const setView = (patch: Partial<typeof view>): void => useStudio.setState({ view: { ...view, ...patch } })
-
-  const hint = model === null
-    ? null
-    : step === 'import'
-      ? 'Orient the creature so it stands on the grid facing the purple arrow.'
-      : step === 'markers'
-        ? 'Drag the colored markers onto the matching body parts. Left = blue, right = pink.'
-        : step === 'skin'
-          ? (paint.active ? 'Paint on the mesh to fix weights for the selected bone.' : view.weights ? 'Click a bone to see its influence.' : 'Turn on “Show weights” to inspect skinning, or go to Animate.')
-          : 'Pick an animation on the right. Space = play / pause.'
+  const busy = item !== undefined && (item.status === 'loading' || item.status === 'detecting' || item.status === 'rigging')
+  const rigged = item?.status === 'rigged'
 
   return (
-    <div
-      className={`viewport ${dragOver ? 'drag-over' : ''}`}
-      onDragOver={e => { e.preventDefault(); setDragOver(true) }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={e => { e.preventDefault(); setDragOver(false); void importAny([...e.dataTransfer.files]) }}
-      data-testid="viewport"
-    >
-      <div className="viewport-host" ref={hostRef} />
-      {model !== null && (
-        <div className="vp-toolbar">
-          <button className={view.skeleton ? 'on' : ''} onClick={() => setView({ skeleton: !view.skeleton })} title="Show / hide bones" data-testid="vp-skeleton">🦴 Bones</button>
-          <button className={view.markers ? 'on' : ''} onClick={() => setView({ markers: !view.markers })} title="Show / hide markers">● Markers</button>
-          <button className={view.xray ? 'on' : ''} onClick={() => setView({ xray: !view.xray })} title="See-through mesh">◐ X-ray</button>
-          <button className={view.wireframe ? 'on' : ''} onClick={() => setView({ wireframe: !view.wireframe })} title="Wireframe">▦ Wire</button>
-          <button className={view.grid ? 'on' : ''} onClick={() => setView({ grid: !view.grid })} title="Ground grid">⊞ Grid</button>
-          <span className="sep" />
-          <button onClick={() => frameView('persp')} title="Frame model (F)">⤢ Frame</button>
-          <button onClick={() => frameView('front')} title="Front view">Front</button>
-          <button onClick={() => frameView('side')} title="Side view">Side</button>
-          <button onClick={() => frameView('top')} title="Top view">Top</button>
-        </div>
-      )}
-      {labelDef !== undefined && labelPos !== null && view.markers && (
-        <div className="marker-label" style={{ left: labelPos.x, top: labelPos.y }}>
-          <span className="dot" style={{ background: labelDef.color }} />{labelDef.label}
-        </div>
-      )}
-      {model === null && (
-        <div className="empty-state">
-          <div className="empty-art">🐉</div>
-          <h2>Bring a creature to life</h2>
-          <p>Import a GLB, GLTF, FBX or OBJ model — or pick a sample on the left.</p>
-          <ol>
-            <li>Import & orient your model</li>
-            <li>Drag a few colored markers onto its joints</li>
-            <li>Generate the rig</li>
-            <li>Choose animations and export a GLB for Godot 4</li>
-          </ol>
-        </div>
-      )}
-      {hint !== null && <div className="vp-hint">{hint}</div>}
-      {rig.status === 'generating' && (
-        <div className="vp-overlay">
-          <div className="vp-overlay-card">
-            <span className="spinner big" />
-            <strong>{rig.label}</strong>
-            <div className="progress"><div className="progress-fill" style={{ width: `${Math.round(rig.progress * 100)}%` }} /></div>
+    <main className="viewport-wrap">
+      <div className="viewport" ref={host} data-testid="viewport" />
+      {item === undefined && (
+        <div className="dropzone">
+          <div className="dropzone-card">
+            <div className="dropzone-icon">⤓</div>
+            <h2>Drop a character model here</h2>
+            <p>GLB, glTF, FBX or OBJ. The rigger works out what kind of character it is, which way it faces, places the joints and skins the mesh.</p>
+            <button className="btn primary big" onClick={open}>Open models…</button>
+            {input}
           </div>
         </div>
       )}
-      {dragOver && <div className="vp-drop">Drop to import</div>}
-    </div>
+      {item !== undefined && (
+        <div className="view-toolbar">
+          <button className="tbtn" onClick={() => frameView('front')}>Front</button>
+          <button className="tbtn" onClick={() => frameView('side')}>Side</button>
+          <button className="tbtn" onClick={() => frameView('top')}>Top</button>
+          <button className="tbtn" onClick={() => frameView('persp')} title="Frame (F)">Frame</button>
+          <span className="sep" />
+          <button className={`tbtn ${view.skeleton ? 'on' : ''}`} onClick={() => setView({ skeleton: !view.skeleton })}>Skeleton</button>
+          <button className={`tbtn ${view.xray ? 'on' : ''}`} onClick={() => setView({ xray: !view.xray })}>X-ray</button>
+          <button
+            className={`tbtn ${view.weights ? 'on' : ''}`} disabled={!rigged || adjusting} data-testid="weights-toggle"
+            onClick={() => setView({ weights: !view.weights })}
+          >Weights
+          </button>
+        </div>
+      )}
+      {view.weights && rigged && !adjusting && <div className="view-hint">Click a bone to see which part of the mesh it moves (red = fully, blue = not at all).</div>}
+      {adjusting && <div className="view-hint">Drag the joint dots to where the real joints are. Paired joints move together while symmetry is on.</div>}
+      {busy && (
+        <div className="busy" data-testid="busy">
+          <div className="spinner" />
+          <span>{item.status === 'loading' ? 'Opening the model…' : item.status === 'detecting' ? 'Detecting the character…' : item.label}</span>
+          {item.status === 'rigging' && <div className="bar wide"><div style={{ width: `${Math.max(3, item.progress * 100)}%` }} /></div>}
+        </div>
+      )}
+      {item?.status === 'error' && <div className="error-banner">{item.error}</div>}
+      {noGl !== null && (
+        <div className="error-banner" data-testid="no-webgl">
+          The 3D preview could not start ({noGl}). Updating the graphics driver usually fixes this. Rigging and saving still work.
+        </div>
+      )}
+    </main>
   )
 }
