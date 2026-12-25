@@ -56,7 +56,7 @@ describe('photo-to-3D engine planning', () => {
     expect(files).toHaveLength(4)
     for (const f of files) {
       // Every file the app checks is also checked by hunyuan_engine.models_present.
-      const last = f.split('/').slice(-1)[0]
+      const last = f.split(/[\\/]/).slice(-1)[0]
       expect(py).toContain(`"${last}"`)
     }
     expect(files.some(f => f.includes('hunyuan3d-dit-v2-mini-turbo'))).toBe(true)
