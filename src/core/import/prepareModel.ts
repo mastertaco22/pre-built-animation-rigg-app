@@ -58,7 +58,7 @@ export function prepareModel (root: Object3D): PreparedModel {
     for (const name of Object.keys(srcGeom.attributes)) {
       if (name === 'skinIndex' || name === 'skinWeight') continue
       const attr = srcGeom.getAttribute(name)
-      geom.setAttribute(name, cloneAttribute(attr as any))
+      geom.setAttribute(name, floatAttribute(attr as any))
     }
     if (srcGeom.index !== null) geom.setIndex(cloneAttribute(srcGeom.index as any))
     for (const g of srcGeom.groups) geom.addGroup(g.start, g.count, g.materialIndex)
@@ -109,11 +109,6 @@ export function prepareModel (root: Object3D): PreparedModel {
     vertices += g.attributes.position.count
     triangles += (g.index !== null ? g.index.count : g.attributes.position.count) / 3
   }
-  const box = computeBounds(meshes)
-  const size = box.getSize(new Vector3())
-  const maxDim = Math.max(size.x, size.y, size.z)
-  if (maxDim > 50) warnings.push(`The model is very large (${maxDim.toFixed(1)} units). FBX files are often in centimeters — use "Fit size" to rescale.`)
-  if (maxDim < 0.05) warnings.push(`The model is very small (${maxDim.toFixed(3)} units). Use "Fit size" to rescale.`)
   if (vertices > 150000) warnings.push(`High vertex count (${vertices.toLocaleString()}). Automatic skinning may take a while.`)
 
   return {
@@ -128,6 +123,24 @@ export function prepareModel (root: Object3D): PreparedModel {
     },
     warnings
   }
+}
+
+/**
+ * Copies a vertex attribute as plain 32-bit floats. Quantized files (KHR_mesh_quantization,
+ * meshopt) store positions, normals and UVs as normalized integers; everything downstream
+ * (transform baking, detection, skinning, export) expects real coordinates.
+ */
+function floatAttribute (attr: BufferAttribute): BufferAttribute {
+  const n = attr.count
+  const size = attr.itemSize
+  const out = new Float32Array(n * size)
+  for (let i = 0; i < n; i++) {
+    out[i * size] = attr.getX(i)
+    if (size > 1) out[i * size + 1] = attr.getY(i)
+    if (size > 2) out[i * size + 2] = attr.getZ(i)
+    if (size > 3) out[i * size + 3] = attr.getW(i)
+  }
+  return new BufferAttribute(out, size, false)
 }
 
 function cloneAttribute (attr: BufferAttribute): BufferAttribute {
@@ -149,7 +162,9 @@ function cloneAttribute (attr: BufferAttribute): BufferAttribute {
 function bakeSkinnedPose (mesh: SkinnedMesh, geom: BufferGeometry): void {
   const srcGeom = mesh.geometry
   if (srcGeom.getAttribute('skinIndex') === undefined || mesh.skeleton === undefined) return
-  mesh.skeleton.pose()
+  // Use the bone transforms stored in the file (the pose every viewer shows), not
+  // skeleton.pose(): that rebuilds bones from the inverse bind matrices, which in quantized
+  // files (glTF-Transform) also carry the vertex dequantization, so it would cancel it out.
   mesh.updateMatrixWorld(true)
   mesh.skeleton.bones.forEach(b => b.updateMatrixWorld(true))
   mesh.skeleton.update()

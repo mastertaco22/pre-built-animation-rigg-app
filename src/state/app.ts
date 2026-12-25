@@ -252,7 +252,15 @@ export async function importFiles (files: File[]): Promise<void> {
       await frame()
       const model = await importModelFiles(group)
       heavy.set(id, { model, baked: null, collision: null, rig: null, skins: null, creature: null, run: 0 })
-      patch(id, { name: model.name, vertices: model.stats.vertices, warnings: model.warnings, transform: initialTransform(model.meshes), status: 'needs-rig', label: '' })
+      const transform = initialTransform(model.meshes)
+      const warnings = [...model.warnings]
+      if (transform.scale !== 1) {
+        const tall = computeBounds(bakeTransform(model.meshes, transform)).getSize(new Vector3()).y
+        warnings.push(transform.scale === 0.01
+          ? `Converted from centimeters to meters (${tall.toFixed(2)} m tall).`
+          : `The model's units were unusual, so it was scaled to ${tall.toFixed(2)} m tall.`)
+      }
+      patch(id, { name: model.name, vertices: model.stats.vertices, warnings, transform, status: 'needs-rig', label: '' })
       if (get().activeId === id) refreshDisplay(true)
       if (get().autoRig) await autoRig(id)
       else await detect(id, true)

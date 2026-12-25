@@ -142,6 +142,12 @@ try {
   const gltf = JSON.parse(await gzip.file('dragon.gltf').async('string'))
   check(gltf.skins?.length === 1 && gltf.buffers?.[0]?.uri === 'dragon.bin', 'glTF references its .bin and has a skin')
 
+  // 10. A meshopt-compressed, quantized GLB (glTF-Transform output) opens and rigs.
+  await page.setInputFiles('[data-testid=file-input]', [join(root, 'tests/fixtures/fox-meshopt.glb')])
+  await rigged(page, 4)
+  await page.locator('[data-testid=char-item]').nth(3).click()
+  check(await page.inputValue('[data-testid=body-type]') === 'quadruped', 'meshopt-compressed fox opens and is detected as Quadruped')
+
   check(errors.length === 0, `no console errors${errors.length > 0 ? ': ' + errors.slice(0, 5).join(' | ') : ''}`)
   await browser.close()
 } catch (e) {

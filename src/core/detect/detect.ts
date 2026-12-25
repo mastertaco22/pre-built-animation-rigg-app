@@ -44,7 +44,7 @@ interface Counts {
 
 const SLICES = [0.04, 0.08, 0.12, 0.16, 0.2, 0.25, 0.3]
 
-function countColumns (s: SurfaceSample): Counts {
+export function countColumns (s: SurfaceSample): Counts {
   const h = s.max[1] - s.min[1]
   const w = s.max[0] - s.min[0]
   const l = s.max[2] - s.min[2]
@@ -58,8 +58,12 @@ function countColumns (s: SurfaceSample): Counts {
       const total = blobs.reduce((a, b) => a + b.size, 0)
       const real = blobs.filter(b => b.size >= Math.max(6, total * 0.015))
       const margin = w * 0.01
-      const lateral = real.filter(b => b.minX > cx + margin || b.maxX < cx - margin)
-      if (cellF === 0.012) { out.fine.push(lateral.length); out.central.push(real.length - lateral.length); perFine.push(lateral) } else out.coarse.push(lateral.length)
+      const side = real.filter(b => b.minX > cx + margin || b.maxX < cx - margin)
+      // Legs of one creature are about the same thickness. Much smaller pieces at the same
+      // height are details such as curled-up shoe tips, claws or a dangling strap.
+      const biggest = side.reduce((a, b) => Math.max(a, b.size), 0)
+      const lateral = side.filter(b => b.size >= biggest * 0.3)
+      if (cellF === 0.012) { out.fine.push(lateral.length); out.central.push(real.length - side.length); perFine.push(lateral) } else out.coarse.push(lateral.length)
     }
   }
   const legs = modeCount(out.fine.slice(1, 6))

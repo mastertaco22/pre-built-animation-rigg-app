@@ -1,5 +1,7 @@
 import { LoadingManager, type Object3D, type AnimationClip } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
@@ -36,6 +38,46 @@ function baseName (path: string): string {
   const clean = decodeURIComponent(path.split('?')[0].split('#')[0])
   const parts = clean.split(/[\\/]/)
   return parts[parts.length - 1].toLowerCase()
+}
+
+/** glTF extensions a file may *require* that this importer can decode. */
+const SUPPORTED_REQUIRED = new Set([
+  'KHR_mesh_quantization', 'EXT_meshopt_compression', 'KHR_meshopt_compression', 'KHR_draco_mesh_compression',
+  'KHR_texture_transform', 'KHR_materials_unlit', 'KHR_materials_emissive_strength'
+])
+const EXTENSION_HELP: Record<string, string> = {
+  KHR_texture_basisu: 'KTX2 / Basis compressed textures',
+  EXT_texture_webp: 'WebP textures',
+  EXT_texture_avif: 'AVIF textures'
+}
+
+/** Reads the extensionsRequired list of a .glb or .gltf without loading the file. */
+export function requiredGltfExtensions (data: ArrayBuffer, isGlb: boolean): string[] {
+  try {
+    let text: string
+    if (isGlb) {
+      const dv = new DataView(data)
+      const len = dv.getUint32(12, true)
+      text = new TextDecoder().decode(new Uint8Array(data, 20, len))
+    } else {
+      text = new TextDecoder().decode(data)
+    }
+    const json = JSON.parse(text)
+    return Array.isArray(json.extensionsRequired) ? json.extensionsRequired.map(String) : []
+  } catch {
+    return []
+  }
+}
+
+let draco: DRACOLoader | null = null
+/** Draco decoding runs in a Web Worker with the decoder files bundled in /draco (browser and desktop app only). */
+function dracoLoader (): DRACOLoader | null {
+  if (typeof Worker === 'undefined' || typeof document === 'undefined') return null
+  if (draco === null) {
+    draco = new DRACOLoader()
+    draco.setDecoderPath(new URL('./draco/', document.baseURI).href)
+  }
+  return draco
 }
 
 /** Picks the primary model file among a set of dropped files. */
@@ -92,9 +134,21 @@ export async function importModelFromSources (sources: ImportSource[]): Promise<
     switch (main.format) {
       case 'glb':
       case 'gltf': {
-        const loader = new GLTFLoader(manager)
-        const data = main.format === 'glb' ? mainSource.data : new TextDecoder().decode(mainSource.data)
         if (main.format === 'glb') checkGlbHeader(mainSource.data)
+        const required = requiredGltfExtensions(mainSource.data, main.format === 'glb')
+        const dracoAvailable = dracoLoader() !== null
+        const unsupported = required.filter(e => !SUPPORTED_REQUIRED.has(e) || (e === 'KHR_draco_mesh_compression' && !dracoAvailable))
+        if (unsupported.length > 0) {
+          throw new ImportError(
+            `"${main.name}" uses ${unsupported.map(e => EXTENSION_HELP[e] ?? e).join(', ')}, which this app cannot decode.`,
+            'Re-export the model without that compression (for example from Blender, or with glTF-Transform: `gltf-transform copy` keeps the mesh but drops the compression).'
+          )
+        }
+        const loader = new GLTFLoader(manager)
+        loader.setMeshoptDecoder(MeshoptDecoder)
+        const dl = dracoLoader()
+        if (dl !== null) loader.setDRACOLoader(dl)
+        const data = main.format === 'glb' ? mainSource.data : new TextDecoder().decode(mainSource.data)
         const gltf = await withTimeout(loader.parseAsync(data as any, ''), 60000, 'Timed out while reading the glTF file.')
         root = gltf.scene ?? gltf.scenes?.[0]
         if (root === undefined) throw new ImportError('The glTF file contains no scene.')

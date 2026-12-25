@@ -45,6 +45,23 @@ export class ShapeProbe {
   low (frac = 0.06): Vector3[] { return this.where(v => v.y < this.b.min[1] + this.h * frac) }
 
   isLeft (v: Vector3): boolean { return v.x > this.cx }
+
+  /**
+   * Width (as a fraction of the height) of the body part crossing the center line at height
+   * `f` (fraction of the height): parts separated from it by a gap (a hand held away from
+   * the body, a hat feather) are not counted. null when the height has too few points.
+   */
+  centralWidth (f: number): number | null {
+    const y0 = this.b.min[1] + this.h * f
+    const bin = this.h * 0.01
+    const occ = new Set<number>()
+    for (const v of this.pts) if (Math.abs(v.y - y0) < this.h * 0.012) occ.add(Math.floor((v.x - this.cx) / bin))
+    if (occ.size < 3) return null
+    let lo = 0; let hi = 0
+    while (occ.has(lo - 1) || occ.has(lo - 2) || occ.has(lo - 3)) lo--
+    while (occ.has(hi + 1) || occ.has(hi + 2) || occ.has(hi + 3)) hi++
+    return (hi - lo + 1) * 0.01
+  }
 }
 
 export function centroid (pts: Vector3[]): Vector3 | null {
@@ -71,13 +88,37 @@ function angularClusters (pts: Vector3[], c: Vector3, k: number): Vector3[][] | 
 // -------------------------------------------------------------------------------------------
 
 /** Humanoids and upright bipeds: hands at the arm ends, feet from the lowest points. */
+/**
+ * Height (fraction of the total) of the neck: the narrowest part of the body between the
+ * shoulders and the top of the head. About 0.86 for realistic proportions, much lower for
+ * cartoon characters with big heads (or tall hats).
+ */
+export function measureNeck (s: ShapeProbe): number {
+  const widths: Array<[number, number]> = []
+  for (let f = 0.55; f <= 0.951; f += 0.02) {
+    const w = s.centralWidth(f)
+    if (w !== null) widths.push([f, w])
+  }
+  if (widths.length < 5) return 0.86
+  const min = Math.min(...widths.map(w => w[1]))
+  // The lowest of the narrowest heights (above it come the head, hat and hair).
+  const neck = widths.find(w => w[1] <= min * 1.15)
+  return neck !== undefined ? Math.min(0.9, Math.max(0.6, neck[0])) : 0.86
+}
+
 export function refineHumanoid (out: MarkerPositions, s: ShapeProbe): void {
   const { b, cx, h } = s
+  // Proportions: everything below the neck scales with the neck height, so a big-headed
+  // cartoon character gets shoulders, hips and knees where its body really has them.
+  const neckF = measureNeck(s)
+  const k = neckF / 0.86
+  const headLen = 1 - neckF
+  const at = (f: number): number => b.min[1] + h * f
   const top = s.extreme(v => v.y, 0.02)
   if (top !== null) {
     out.head_top = [cx, b.max[1] - h * 0.005, top.z]
-    out.head = [cx, b.max[1] - h * 0.075, top.z]
-    out.neck = [cx, b.max[1] - h * 0.165, top.z]
+    out.head = [cx, at(neckF + headLen * 0.45), top.z]
+    out.neck = [cx, at(neckF - headLen * 0.18), top.z]
   }
   // Feet: lowest points split left/right.
   const low = s.low(0.04)
@@ -90,24 +131,39 @@ export function refineHumanoid (out: MarkerPositions, s: ShapeProbe): void {
     const flen = maxZ - minZ
     out[`${side}_ankle`] = [c.x, b.min[1] + h * 0.045, minZ + flen * 0.22]
     out[`${side}_toe`] = [c.x, b.min[1] + h * 0.015, maxZ - flen * 0.12]
-    const hipX = cx + Math.sign(c.x - cx) * Math.min(Math.abs(c.x - cx), h * 0.07)
-    out[`${side}_hip`] = [hipX, b.min[1] + h * 0.5, out[`${side}_hip`][2]]
-    out[`${side}_knee`] = [(hipX + c.x) / 2, b.min[1] + h * 0.28, minZ + flen * 0.35]
+    const hipX = cx + Math.sign(c.x - cx) * Math.min(Math.abs(c.x - cx), h * 0.07 * k)
+    out[`${side}_hip`] = [hipX, at(0.5 * k), out[`${side}_hip`][2]]
+    out[`${side}_knee`] = [(hipX + c.x) / 2, at(0.28 * k), minZ + flen * 0.35]
   }
-  // Hands: the points furthest out sideways above the hips.
+  // Hands: the points furthest out sideways between the hips and the head (hats, hair and
+  // feathers above the shoulders are not hands).
+  const bodyZ = out.neck[2]
   for (const side of ['l', 'r'] as const) {
     const sign = side === 'l' ? 1 : -1
-    const hand = s.extreme(v => sign * (v.x - cx), 0.03, v => v.y > b.min[1] + h * 0.35)
-    if (hand === null) continue
-    const shoulder = new Vector3(cx + sign * h * 0.095, b.min[1] + h * 0.81, out[`${side}_shoulder`][2])
-    if (sign * (hand.x - cx) < h * 0.2) continue // arms not clear of the body: keep guesses
+    const shoulderF = neckF - headLen * 0.36
+    const shoulder = new Vector3(cx + sign * h * 0.095 * k, at(shoulderF), bodyZ)
     out[`${side}_shoulder`] = [shoulder.x, shoulder.y, shoulder.z]
-    const wrist = hand.clone().lerp(shoulder, 0.24)
-    out[`${side}_wrist`] = [wrist.x, wrist.y, wrist.z]
-    const elbow = shoulder.clone().lerp(wrist, 0.5)
-    out[`${side}_elbow`] = [elbow.x, elbow.y, elbow.z]
+    const hand = s.extreme(v => sign * (v.x - cx), 0.03, v => v.y > at(0.35 * k) && v.y < at(neckF))
+    if (hand !== null && sign * (hand.x - cx) >= h * 0.2) {
+      // Arms held out (T-pose / A-pose).
+      const wrist = hand.clone().lerp(shoulder, 0.24)
+      out[`${side}_wrist`] = [wrist.x, wrist.y, wrist.z]
+      const elbow = shoulder.clone().lerp(wrist, 0.5)
+      out[`${side}_elbow`] = [elbow.x, elbow.y, elbow.z]
+      continue
+    }
+    // Arms hanging beside the body: follow the outer edge of the body down from the shoulder.
+    const edge = (y0: number, y1: number): Vector3 | null =>
+      s.extreme(v => sign * (v.x - cx), 0.1, v => v.y > b.min[1] + h * y0 && v.y < b.min[1] + h * y1 && sign * (v.x - cx) > 0)
+    const elbowF = shoulderF - 0.18 * k
+    const wristF = shoulderF - 0.34 * k
+    const el = edge(elbowF - 0.05 * k, elbowF + 0.05 * k)
+    const wr = edge(wristF - 0.05 * k, wristF + 0.05 * k)
+    const inset = sign * h * 0.03 * k
+    out[`${side}_elbow`] = el !== null ? [el.x - inset, at(elbowF), el.z] : [shoulder.x + inset, at(elbowF), bodyZ]
+    out[`${side}_wrist`] = wr !== null ? [wr.x - inset, at(wristF), wr.z] : [shoulder.x + inset, at(wristF), bodyZ]
   }
-  out.pelvis = [cx, b.min[1] + h * 0.53, out.pelvis[2]]
+  out.pelvis = [cx, at(0.53 * k), out.pelvis[2]]
 }
 
 /** Bipedal creatures with a tail: feet from the lowest off-center points, head front, tail back. */

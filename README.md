@@ -33,7 +33,9 @@ every push and publishes them to that release.
 
 * **Open models…** (or drag files onto the window). You can open several at once; each one appears
   in the list on the left and is rigged automatically. With a `.gltf`, also select its `.bin` and texture
-  files; with an `.obj`, its `.mtl` and textures.
+  files; with an `.obj`, its `.mtl` and textures. Compressed glTF/GLB files are read too: meshopt
+  (`EXT_meshopt_compression`, used by glTF-Transform and many web exporters), Draco and quantized
+  vertices. KTX2/Basis, WebP and AVIF textures are not: the app says so and how to re-export.
 * **Check the result.** The right panel shows the detected body type ("Detected" when the evidence
   was clear, "Best guess" otherwise). *Why …?* lists what it based that on. Drag the **Test pose**
   slider to bend the skeleton and see the skinning work. **Weights** in the view toolbar shows what each
@@ -78,7 +80,7 @@ Models made in centimeters (common for FBX) are converted to meters.
 ## How the detection works (and its limits)
 
 The detection is rule-based, not machine learning. It cuts the model into thin horizontal slices near the
-floor and counts the separate columns, which are the legs. Columns crossing the body's center line are a belly or a
+floor and counts the separate columns, which are the legs (small bits next to them, such as a curled shoe tip, don't count). Columns crossing the body's center line are a belly or a
 tail lying on the ground, not legs. It then looks at the proportions (wide wings, long thin body,
 round lump) and at which end is the head: toes point forward, heads are higher than tails, an insect's abdomen is
 bigger than its head, and a fish is wider at the head.
@@ -96,6 +98,9 @@ Other honest limits:
 * Automatic weights need a reasonably clean mesh. Separate loose parts (eyes, armor pieces) follow
   the nearest bone. There is no weight paint brush.
 * No finger bones: hands are one bone each. Wings are one chain each.
+* Humanoid arms are placed well for T-pose and A-pose. Arms that are bent or hold something (a lute,
+  a sword across the chest) get a rough guess; check them with **Adjust joints**. Big-headed
+  cartoon proportions are measured from the neck, so hips and shoulders still land in the body.
 * Very large meshes (over about 150k vertices) work, but skinning takes longer.
 
 ## Run from source

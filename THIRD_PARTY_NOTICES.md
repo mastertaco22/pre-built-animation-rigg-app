@@ -66,6 +66,21 @@ publicly documented structure of FBX 7.4 binary files, as also written by Blende
 file-identifier and footer bytes that every FBX file must contain) are the same constants
 Blender uses, so that FBX readers accept the files.
 
+## Draco decoder (Apache-2.0)
+
+`public/draco/` holds the Draco mesh decoder (`draco_decoder.js`, `draco_decoder.wasm`,
+`draco_wasm_wrapper.js`), copied unchanged from three.js (`examples/jsm/libs/draco/gltf`).
+It decodes glTF files that use `KHR_draco_mesh_compression`.
+Copyright Google LLC. Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0 — source: https://github.com/google/draco
+
+## meshoptimizer decoder (MIT)
+
+`EXT_meshopt_compression` files are decoded with `MeshoptDecoder` from three.js
+(`examples/jsm/libs/meshopt_decoder.module.js`), part of meshoptimizer.
+Copyright (C) 2016-2026 Arseny Kapoulkine. MIT License:
+https://github.com/zeux/meshoptimizer/blob/master/LICENSE.md
+
 ## npm dependencies
 
 The app is bundled with these libraries. Their full license texts are in
