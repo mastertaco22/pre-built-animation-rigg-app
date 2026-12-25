@@ -1,14 +1,15 @@
 """
-Helper process for Creature Auto Rigger's "Create from photo" mode.
+Helper process for Creature Auto Rigger's "Create from photo" mode (Hunyuan3D 2.0).
 
 Protocol: the app writes one JSON command per line to stdin; this process answers with one JSON
 object per line on stdout. Everything libraries print goes to stderr (the app keeps it as a log).
 
   {"id": 1, "cmd": "info"}
-  {"id": 2, "cmd": "cutout", "image": "C:/.../photo.jpg", "out": "C:/.../cutout.png",
-   "foregroundRatio": 0.85, "keepBackground": false}
-  {"id": 3, "cmd": "generate", "image": "C:/.../cutout.png", "out": "C:/.../model.glb",
-   "texture": 1024, "remesh": "quad", "vertices": 4000}
+  {"id": 2, "cmd": "download"}                               (models, about 15 GB, once)
+  {"id": 3, "cmd": "cutout", "image": "C:/.../photo.jpg", "out": "C:/.../cutout.png",
+   "keepBackground": false}
+  {"id": 4, "cmd": "generate", "image": "C:/.../cutout.png", "out": "C:/.../model.glb",
+   "faces": 3400, "texture": 2048, "textured": true, "seed": 1234, "octree": 256}
 
 Replies: {"id": 3, "event": "progress", "stage": "...", "message": "..."} (any number of them),
 then {"id": 3, "ok": true, "result": {...}} or {"id": 3, "ok": false, "code": "...", "error": "..."}.
@@ -47,12 +48,12 @@ def _dir_bytes(path: str) -> int:
 
 
 class DownloadWatcher:
-    """Reports how much has been downloaded into the Hugging Face cache while the model loads."""
+    """Reports how much has been written into the models folder while the models download."""
 
     def __init__(self, cmd_id) -> None:
         self.cmd_id = cmd_id
         self.stop = threading.Event()
-        self.root = os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
+        self.root = os.environ.get("HY3DGEN_MODELS") or os.path.join(os.path.expanduser("~"), ".cache", "hy3dgen")
         self.start_bytes = _dir_bytes(self.root) if os.path.isdir(self.root) else 0
 
     def run(self) -> None:
@@ -66,7 +67,7 @@ class DownloadWatcher:
 
 
 def main() -> None:
-    from sf3d_engine import Engine, EngineError
+    from hunyuan_engine import Engine, EngineError, download_models
 
     engine = Engine()
     send({"event": "ready", "pid": os.getpid()})
@@ -89,13 +90,19 @@ def main() -> None:
         try:
             if cmd == "info":
                 result = engine.info()
+            elif cmd == "download":
+                watcher = DownloadWatcher(cmd_id)
+                threading.Thread(target=watcher.run, daemon=True).start()
+                download_models(progress)
+                result = engine.info()
             elif cmd == "cutout":
-                result = engine.cutout(msg["image"], msg["out"], float(msg.get("foregroundRatio", 0.85)), bool(msg.get("keepBackground", False)))
+                result = engine.cutout(msg["image"], msg["out"], bool(msg.get("keepBackground", False)))
             elif cmd == "generate":
-                if engine.model is None:
-                    watcher = DownloadWatcher(cmd_id)
-                    threading.Thread(target=watcher.run, daemon=True).start()
-                result = engine.generate(msg["image"], msg["out"], int(msg.get("texture", 1024)), str(msg.get("remesh", "quad")), int(msg.get("vertices", 4000)), progress)
+                result = engine.generate(
+                    msg["image"], msg["out"],
+                    faces=int(msg.get("faces", 3400)), texture=int(msg.get("texture", 2048)),
+                    textured=bool(msg.get("textured", True)), seed=int(msg.get("seed", 1234)),
+                    octree=int(msg.get("octree", 256)), progress=progress)
             elif cmd == "quit":
                 send({"id": cmd_id, "ok": True, "result": None})
                 return

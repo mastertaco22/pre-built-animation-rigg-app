@@ -1,0 +1,17 @@
+{
+  "comment": "Pinned versions of the photo-to-3D engine. The app installs exactly these; CI builds the native parts against them.",
+  "python": "3.11",
+  "uv": "0.14.0",
+  "torch": "2.7.1",
+  "torchvision": "0.22.1",
+  "torchIndex": "https://download.pytorch.org/whl/cu126",
+  "cudaArchList": "7.5;8.0;8.6;8.9;9.0+PTX",
+  "hunyuan3d": {
+    "repo": "Tencent-Hunyuan/Hunyuan3D-2",
+    "commit": "f8db63096c8282cb27354314d896feba5ba6ff8a"
+  },
+  "models": {
+    "shape": { "repo": "tencent/Hunyuan3D-2mini", "subfolder": "hunyuan3d-dit-v2-mini-turbo" },
+    "texture": { "repo": "tencent/Hunyuan3D-2", "subfolders": ["hunyuan3d-delight-v2-0", "hunyuan3d-paint-v2-0-turbo"] }
+  }
+}

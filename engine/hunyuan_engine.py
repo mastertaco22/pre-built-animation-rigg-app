@@ -1,0 +1,285 @@
+"""
+Photo -> textured low-poly 3D model with Tencent Hunyuan3D 2.0, for Creature Auto Rigger.
+
+This wraps Tencent's own code (downloaded at install time, see HY3D_SRC); nothing here
+re-implements the models. The steps are the ones of Hunyuan3D-2's gradio_app.py:
+
+  1. background removal (rembg)              - hy3dgen.rembg.BackgroundRemover
+  2. shape: Hunyuan3D-DiT-v2-mini-Turbo      - Hunyuan3DDiTFlowMatchingPipeline (+ FlashVDM on GPU)
+  3. clean-up + low poly: floaters, degenerate faces, quadric reduction to the target face count
+  4. texture: Hunyuan3D-Paint-v2-0-Turbo     - Hunyuan3DPaintPipeline (UV unwrap, delight, 6 views, bake)
+
+Low graphics memory (the target is an 8 GB laptop GPU): the shape model is moved back to
+system memory before texturing, and the texture models use diffusers' model CPU offload,
+so only the part that is running sits on the GPU.
+
+Tencent Hunyuan 3D 2.0 is licensed under the Tencent Hunyuan 3D 2.0 Community License,
+which does not apply in the European Union, the United Kingdom and South Korea.
+"""
+from __future__ import annotations
+
+import gc
+import json
+import os
+import sys
+import time
+from typing import Any, Callable, Dict, List, Optional
+
+Progress = Callable[[str, Dict[str, Any]], None]
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+VERSIONS = json.load(open(os.path.join(HERE, "versions.json"), encoding="utf-8"))
+
+SHAPE_REPO = VERSIONS["models"]["shape"]["repo"]
+SHAPE_SUB = VERSIONS["models"]["shape"]["subfolder"]
+SHAPE_VAE_SUB = "hunyuan3d-vae-v2-mini-turbo"
+TEX_REPO = VERSIONS["models"]["texture"]["repo"]
+TEX_SUBS: List[str] = VERSIONS["models"]["texture"]["subfolders"]
+PAINT_SUB = TEX_SUBS[1]
+
+# Only the files the pipelines read (the repos also hold the same weights in other formats).
+DOWNLOADS = [
+    (SHAPE_REPO, [f"{SHAPE_SUB}/config.yaml", f"{SHAPE_SUB}/model.fp16.safetensors",
+                  f"{SHAPE_VAE_SUB}/config.yaml", f"{SHAPE_VAE_SUB}/model.fp16.safetensors"], []),
+    (TEX_REPO, [f"{TEX_SUBS[0]}/*", f"{PAINT_SUB}/*"], [f"{PAINT_SUB}/unet/diffusion_pytorch_model.bin"]),
+]
+
+# Below this much graphics memory the texture models are offloaded to system memory.
+OFFLOAD_BELOW_GB = 14.0
+MIN_GPU_GB = 5.5
+
+
+class EngineError(Exception):
+    """An error with a code the app turns into advice."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def models_dir() -> str:
+    d = os.environ.get("HY3DGEN_MODELS")
+    if not d:
+        raise EngineError("setup", "HY3DGEN_MODELS is not set.")
+    return d
+
+
+def add_source_to_path() -> None:
+    src = os.environ.get("HY3D_SRC")
+    if src and src not in sys.path:
+        sys.path.insert(0, src)
+
+
+def gpu_info() -> Dict[str, Any]:
+    import torch
+
+    if not torch.cuda.is_available():
+        return {"cuda": False, "gpu": None, "vramGB": 0.0}
+    p = torch.cuda.get_device_properties(0)
+    return {"cuda": True, "gpu": p.name, "vramGB": round(p.total_memory / 1024**3, 1), "capability": f"{p.major}.{p.minor}"}
+
+
+def models_present() -> bool:
+    base = os.environ.get("HY3DGEN_MODELS")
+    if not base:
+        return False
+    need = [
+        os.path.join(base, SHAPE_REPO, SHAPE_SUB, "model.fp16.safetensors"),
+        os.path.join(base, SHAPE_REPO, SHAPE_VAE_SUB, "model.fp16.safetensors"),
+        os.path.join(base, TEX_REPO, TEX_SUBS[0], "unet", "diffusion_pytorch_model.safetensors"),
+        os.path.join(base, TEX_REPO, PAINT_SUB, "unet", "diffusion_pytorch_model.safetensors"),
+    ]
+    return all(os.path.isfile(p) for p in need)
+
+
+def download_models(progress: Progress) -> None:
+    """Downloads the model files into HY3DGEN_MODELS/<repo>/<subfolder> (about 15 GB, once)."""
+    from huggingface_hub import snapshot_download
+
+    base = models_dir()
+    for repo, allow, ignore in DOWNLOADS:
+        progress("download", {"message": f"Downloading {repo}…"})
+        try:
+            snapshot_download(repo_id=repo, allow_patterns=allow, ignore_patterns=ignore or None,
+                              local_dir=os.path.join(base, repo))
+        except Exception as e:  # noqa: BLE001 - becomes advice
+            name = type(e).__name__
+            if "Connection" in name or "Offline" in name or "LocalEntryNotFound" in name or "Timeout" in name:
+                raise EngineError("offline", "Could not reach Hugging Face to download the models. "
+                                             "Check the internet connection (needed once).") from e
+            raise EngineError("download", f"Downloading {repo} failed: {e}") from e
+
+
+class Engine:
+    def __init__(self) -> None:
+        add_source_to_path()
+        self.shape = None
+        self.paint = None
+        self.paint_size = None
+        self.rembg = None
+        self.device = None
+
+    # ----------------------------------------------------------------- info
+    def info(self) -> Dict[str, Any]:
+        import torch
+
+        g = gpu_info()
+        usable = g["cuda"] and g["vramGB"] >= MIN_GPU_GB
+        if usable:
+            reason = f"{g['gpu']} ({g['vramGB']:.0f} GB)"
+            if g["vramGB"] < OFFLOAD_BELOW_GB:
+                reason += " - low-memory mode: parts of the models wait in system memory, so texturing is slower."
+        elif g["cuda"]:
+            reason = f"{g['gpu']} has {g['vramGB']:.1f} GB; Hunyuan3D needs at least 6 GB of graphics memory."
+        else:
+            reason = "No NVIDIA graphics card with CUDA was found. Hunyuan3D needs one for textures."
+        return {**g, "torch": torch.__version__, "torchCuda": torch.version.cuda, "usable": usable,
+                "deviceReason": reason, "modelsPresent": models_present()}
+
+    # ----------------------------------------------------------- cut-out
+    def cutout(self, image_path: str, out_path: str, keep_background: bool = False) -> Dict[str, Any]:
+        import numpy as np
+        from PIL import Image
+
+        image = Image.open(image_path)
+        image = image.convert("RGBA")
+        if keep_background:
+            if image.getextrema()[3][0] == 255:
+                raise EngineError("no-alpha", "This picture has no transparent background. Turn background removal back on.")
+        else:
+            if self.rembg is None:
+                from hy3dgen.rembg import BackgroundRemover
+
+                self.rembg = BackgroundRemover()
+            image = self.rembg(image.convert("RGB"))
+        alpha = np.array(image)[:, :, 3]
+        coverage = float((alpha > 127).mean())
+        if coverage < 0.002:
+            raise EngineError("empty", "No subject was found in the picture after removing the background.")
+        # Crop to the subject with a margin (the pipelines recenter it again themselves).
+        ys, xs = np.nonzero(alpha > 10)
+        x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+        side = int(max(x1 - x0, y1 - y0) * 1.15)
+        canvas = Image.new("RGBA", (side, side), (255, 255, 255, 0))
+        canvas.paste(image.crop((x0, y0, x1, y1)), ((side - (x1 - x0)) // 2, (side - (y1 - y0)) // 2))
+        canvas.save(out_path)
+        return {"path": out_path, "width": side, "height": side, "coverage": coverage}
+
+    # ------------------------------------------------------------ models
+    def _load_shape(self, progress: Progress):
+        import torch
+        from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+
+        cuda = torch.cuda.is_available()
+        if self.shape is None:
+            progress("load", {"message": "Loading the shape model…"})
+            os.environ.setdefault("HY3DGEN_MODELS", models_dir())
+            pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
+                SHAPE_REPO, subfolder=SHAPE_SUB, use_safetensors=True,
+                device="cuda" if cuda else "cpu", dtype=torch.float16 if cuda else torch.float32)
+            if cuda:
+                # FlashVDM: much faster surface extraction (its decoder runs in half precision).
+                pipe.enable_flashvdm(mc_algo="mc")
+            self.shape = pipe
+        elif cuda:
+            self.shape.to("cuda")
+        return self.shape
+
+    def _park_shape(self) -> None:
+        import torch
+
+        if self.shape is not None and torch.cuda.is_available():
+            self.shape.to("cpu")
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    def _load_paint(self, texture: int, progress: Progress):
+        import torch
+        from hy3dgen.texgen.pipelines import Hunyuan3DPaintPipeline, Hunyuan3DTexGenConfig
+
+        if not torch.cuda.is_available():
+            raise EngineError("no-gpu", "Texturing needs an NVIDIA graphics card (CUDA).")
+        if self.paint is not None and self.paint_size == texture:
+            return self.paint
+        self.paint = None
+        gc.collect()
+        torch.cuda.empty_cache()
+        progress("load", {"message": "Loading the texture models…"})
+        base = os.path.join(models_dir(), TEX_REPO)
+        cfg = Hunyuan3DTexGenConfig(os.path.join(base, TEX_SUBS[0]), os.path.join(base, PAINT_SUB), PAINT_SUB)
+        cfg.texture_size = texture
+        cfg.render_size = texture
+        offload = gpu_info()["vramGB"] < OFFLOAD_BELOW_GB
+        if offload:
+            # Build the models in system memory; the offload hooks move each part to the GPU
+            # only while it runs (loading them on the GPU first would need all of it at once).
+            cfg.device = "cpu"
+        paint = Hunyuan3DPaintPipeline(cfg)
+        if offload:
+            paint.enable_model_cpu_offload(device="cuda")
+        self.paint = paint
+        self.paint_size = texture
+        return paint
+
+    # ---------------------------------------------------------- generate
+    def generate(self, cutout_path: str, out_path: str, faces: int, texture: int, textured: bool,
+                 seed: int, octree: int, progress: Progress) -> Dict[str, Any]:
+        import torch
+        from PIL import Image
+        from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover
+
+        if not models_present():
+            raise EngineError("models", "The models are not downloaded yet.")
+        if texture not in (1024, 2048):
+            raise EngineError("args", "Texture size must be 1024 or 2048.")
+        if not 500 <= faces <= 200000:
+            raise EngineError("args", "Triangle count must be between 500 and 200,000.")
+        if textured and not torch.cuda.is_available():
+            raise EngineError("no-gpu", "Texturing needs an NVIDIA graphics card (CUDA).")
+        image = Image.open(cutout_path).convert("RGBA")
+        times: Dict[str, float] = {}
+        t0 = time.time()
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+        try:
+            pipe = self._load_shape(progress)
+            progress("shape", {"message": "Building the shape…"})
+            t = time.time()
+            mesh = pipe(image=image, num_inference_steps=5, octree_resolution=octree, num_chunks=20000,
+                        generator=torch.manual_seed(seed), output_type="trimesh")[0]
+            times["shape"] = round(time.time() - t, 1)
+            self._park_shape()
+
+            progress("lowpoly", {"message": f"Reducing to about {faces:,} triangles…"})
+            t = time.time()
+            high_faces = int(len(mesh.faces))
+            mesh = FloaterRemover()(mesh)
+            mesh = DegenerateFaceRemover()(mesh)
+            mesh = FaceReducer()(mesh, max_facenum=faces)
+            times["lowpoly"] = round(time.time() - t, 1)
+
+            if textured:
+                paint = self._load_paint(texture, progress)
+                progress("texture", {"message": "Painting the texture (this is the slow part)…"})
+                t = time.time()
+                mesh = paint(mesh, image=image)
+                times["texture"] = round(time.time() - t, 1)
+        except torch.cuda.OutOfMemoryError as e:  # type: ignore[attr-defined]
+            self._park_shape()
+            self.paint = None
+            gc.collect()
+            torch.cuda.empty_cache()
+            raise EngineError("memory", "The graphics card ran out of memory. Close other programs that use the GPU "
+                                        "(games, browsers with 3D tabs) or choose a 1024 texture, then try again.") from e
+        mesh.export(out_path)
+        peak = torch.cuda.max_memory_allocated() / 1024**2 if torch.cuda.is_available() else None
+        return {
+            "path": out_path,
+            "vertices": int(len(mesh.vertices)),
+            "triangles": int(len(mesh.faces)),
+            "highTriangles": high_faces,
+            "textured": textured,
+            "seconds": round(time.time() - t0, 1),
+            "times": times,
+            "peakMB": round(peak) if peak else None,
+        }

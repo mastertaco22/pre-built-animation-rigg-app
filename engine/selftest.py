@@ -1,13 +1,13 @@
 """
-Checks an installed engine without the (gated) model weights: the compiled SF3D parts
-(texture baker, UV unwrapper), the remeshers, background removal and the server protocol.
+Checks an installed photo-to-3D engine (Hunyuan3D 2.0).
 
-    python selftest.py              # everything, downloads rembg's u2net model (~170 MB) once
-    python selftest.py --offline    # skip background removal
-    python selftest.py --generate photo.png out.glb   # also a real generation (needs HF_TOKEN
-                                                      # with the SF3D license accepted)
+    python selftest.py                       # native parts, mesh tools, background removal, server
+    python selftest.py --offline             # skip background removal (downloads u2net, 170 MB, once)
+    python selftest.py --generate photo.png out.glb [--shape-only] [--faces 3400] [--texture 2048]
+                                             # a real generation (models must be downloaded)
 
-Exit code 0 = all checks passed.
+Exit code 0 = all checks passed. Needs the same environment variables the app sets:
+HY3D_SRC (Hunyuan3D-2 source) and HY3DGEN_MODELS (models folder).
 """
 from __future__ import annotations
 
@@ -31,58 +31,55 @@ def check(ok: bool, msg: str) -> None:
         failures += 1
 
 
-def test_baker() -> None:
+def test_imports() -> None:
+    from hunyuan_engine import add_source_to_path
+
+    add_source_to_path()
+    t0 = time.time()
+    import hy3dgen.shapegen  # noqa: F401
+    import hy3dgen.texgen  # noqa: F401 - imports custom_rasterizer and mesh_processor
+
+    check(True, f"Hunyuan3D code imports ({time.time() - t0:.1f}s)")
+    from hy3dgen.texgen.differentiable_renderer import mesh_processor
+
+    native = mesh_processor.__file__.endswith((".pyd", ".so"))
+    check(native, f"mesh_processor is the compiled module ({os.path.basename(mesh_processor.__file__)})")
+
+
+def test_rasterizer() -> None:
     import torch
-    from sf3d_engine import patch_texture_baker
+    import custom_rasterizer as cr
 
-    patch_texture_baker()
-    from texture_baker import TextureBaker
-
-    baker = TextureBaker()
-    uv = torch.tensor([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=torch.float32)
-    faces = torch.tensor([[0, 1, 2], [0, 2, 3]], dtype=torch.int64)
+    # Two triangles covering the middle of a 64x64 image (clip space, w = 1).
+    v = torch.tensor([[-0.5, -0.5, 0.5, 1], [0.5, -0.5, 0.5, 1], [0.5, 0.5, 0.5, 1], [-0.5, 0.5, 0.5, 1]], dtype=torch.float32)
+    f = torch.tensor([[0, 1, 2], [0, 2, 3]], dtype=torch.int32)
     devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
     for dev in devices:
-        rast = baker.rasterize(uv.to(dev), faces.to(dev), 64)
-        mask = baker.get_mask(rast)
-        cover = mask.float().mean().item()
-        check(rast.device.type == dev and cover > 0.95, f"texture baker rasterizes on {dev} (coverage {cover:.3f})")
-        attr = torch.tensor([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], dtype=torch.float32, device=dev)
-        out = baker.interpolate(attr, rast, faces.to(dev))
-        inside = out[mask]
-        ok = out.shape == (64, 64, 3) and float(inside.min()) >= -1e-4 and float(inside.max()) <= 1 + 1e-4
-        check(ok, f"texture baker interpolates on {dev}")
+        findices, barycentric = cr.rasterize(v.to(dev)[None], f.to(dev), (64, 64))
+        cover = (findices > 0).float().mean().item()
+        check(0.15 < cover < 0.35, f"custom_rasterizer on {dev}: {cover:.2f} of the image covered (expected ~0.25)")
 
 
-def test_mesh() -> None:
-    import torch
+def test_mesh_tools() -> None:
     import trimesh
-    from sf3d_engine import add_sf3d_to_path
+    from hunyuan_engine import add_source_to_path
 
-    add_sf3d_to_path()
-    from sf3d.models.mesh import Mesh
+    add_source_to_path()
+    from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover
+    from hy3dgen.texgen.utils.uv_warp_utils import mesh_uv_wrap
 
-    sphere = trimesh.creation.icosphere(subdivisions=4)
-    v = torch.tensor(sphere.vertices, dtype=torch.float32)
-    f = torch.tensor(sphere.faces, dtype=torch.int64)
-    tri = Mesh(v, f).triangle_remesh(triangle_vertex_count=600)
-    check(200 < tri.v_pos.shape[0] < 1500, f"triangle remesher (gpytoolbox): {sphere.vertices.shape[0]} -> {tri.v_pos.shape[0]} vertices")
-    quad = Mesh(v, f).quad_remesh(quad_vertex_count=600)
-    check(200 < quad.v_pos.shape[0] < 1500, f"quad remesher (instant meshes): {quad.v_pos.shape[0]} vertices")
-    quad.unwrap_uv()
-    uv = quad.v_tex
-    ok = uv is not None and uv.shape[0] == quad.v_pos.shape[0] and float(uv.min()) >= -1e-4 and float(uv.max()) <= 1 + 1e-4
-    check(ok, f"UV unwrapper: {quad.t_pos_idx.shape[0]} triangles unwrapped into 0..1")
-
-
-def test_imports() -> None:
-    from sf3d_engine import add_sf3d_to_path
-
-    add_sf3d_to_path()
-    t0 = time.time()
-    import sf3d.system  # noqa: F401 - imports transformers, open_clip, the baker, the unwrapper
-
-    check(True, f"SF3D code imports ({time.time() - t0:.1f}s)")
+    sphere = trimesh.creation.icosphere(subdivisions=5)
+    floater = trimesh.creation.icosphere(subdivisions=1, radius=0.05)
+    floater.apply_translation([3, 0, 0])
+    mesh = trimesh.util.concatenate([sphere, floater])
+    mesh = FloaterRemover()(mesh)
+    mesh = DegenerateFaceRemover()(mesh)
+    check(len(mesh.faces) == len(sphere.faces), f"floater removal: {len(sphere.faces) + len(floater.faces)} -> {len(mesh.faces)} faces")
+    low = FaceReducer()(mesh, max_facenum=3400)
+    check(2500 <= len(low.faces) <= 3400, f"low poly reduction: {len(mesh.faces)} -> {len(low.faces)} faces (target 3,400)")
+    low = mesh_uv_wrap(low)
+    uv = low.visual.uv
+    check(uv is not None and uv.min() >= 0 and uv.max() <= 1, f"UV unwrap (xatlas): {len(low.vertices)} vertices with UVs")
 
 
 def make_test_photo(path: str) -> None:
@@ -98,7 +95,7 @@ def make_test_photo(path: str) -> None:
 def test_cutout(tmp: str) -> None:
     import numpy as np
     from PIL import Image
-    from sf3d_engine import Engine
+    from hunyuan_engine import Engine
 
     photo = os.path.join(tmp, "photo.png")
     make_test_photo(photo)
@@ -109,49 +106,62 @@ def test_cutout(tmp: str) -> None:
     check(ok, f"background removal (rembg): subject kept, background transparent ({res['coverage']:.2f} of the photo)")
 
 
-def test_server(tmp: str) -> None:
-    proc = subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+def test_server() -> None:
+    proc = subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "server.py")], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     ready = json.loads(proc.stdout.readline())
     check(ready.get("event") == "ready", "server starts and says ready")
-    proc.stdin.write(json.dumps({"id": 1, "cmd": "info"}) + "\n")
-    proc.stdin.flush()
-    info = json.loads(proc.stdout.readline())
-    check(info.get("id") == 1 and info.get("ok") is True and info["result"]["device"] in ("cpu", "cuda"), f"server info: {info.get('result')}")
-    proc.stdin.write(json.dumps({"id": 2, "cmd": "nope"}) + "\n")
-    proc.stdin.flush()
-    bad = json.loads(proc.stdout.readline())
+
+    def ask(obj):
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+        return json.loads(proc.stdout.readline())
+
+    info = ask({"id": 1, "cmd": "info"})
+    check(info.get("id") == 1 and info.get("ok") is True and "usable" in info["result"], f"server info: {info.get('result')}")
+    bad = ask({"id": 2, "cmd": "nope"})
     check(bad.get("ok") is False and bad.get("code") == "protocol", "server rejects unknown commands")
-    proc.stdin.write(json.dumps({"id": 3, "cmd": "quit"}) + "\n")
-    proc.stdin.flush()
+    bad = ask({"id": 3, "cmd": "generate", "image": "x.png", "out": "y.glb", "texture": 333})
+    check(bad.get("ok") is False and bad.get("code") in ("args", "models"), f"server checks generate options ({bad.get('code')})")
+    ask({"id": 4, "cmd": "quit"})
     proc.wait(timeout=30)
 
 
-def test_generate(photo: str, out: str, tmp: str) -> None:
+def test_generate(photo: str, out: str, tmp: str, textured: bool, faces: int, texture: int) -> None:
     import trimesh
-    from sf3d_engine import Engine
+    from hunyuan_engine import Engine
 
     eng = Engine()
     cut = os.path.join(tmp, "gen-cutout.png")
     eng.cutout(photo, cut)
-    res = eng.generate(cut, out, 1024, "quad", 4000, lambda stage, extra: print(stage, extra, flush=True))
+    res = eng.generate(cut, out, faces=faces, texture=texture, textured=textured, seed=1234, octree=256,
+                       progress=lambda stage, extra: print("  ", stage, extra.get("message", extra), flush=True))
     scene = trimesh.load(out)
     geoms = list(scene.geometry.values()) if hasattr(scene, "geometry") else [scene]
-    tex = any(getattr(getattr(g.visual, "material", None), "baseColorTexture", None) is not None for g in geoms)
-    check(res["vertices"] > 100 and tex, f"generated {out}: {res}")
+    tris = sum(len(g.faces) for g in geoms)
+    ok = 0.5 * faces <= tris <= faces * 1.05
+    if textured:
+        tex = any(getattr(getattr(g.visual, "material", None), "baseColorTexture", None) is not None for g in geoms)
+        ok = ok and tex
+    check(ok, f"generated {out}: {res}")
 
 
 def main() -> int:
     args = sys.argv[1:]
+
+    def opt(name, default):
+        return type(default)(args[args.index(name) + 1]) if name in args else default
+
     with tempfile.TemporaryDirectory() as tmp:
         test_imports()
-        test_baker()
-        test_mesh()
+        test_rasterizer()
+        test_mesh_tools()
         if "--offline" not in args:
             test_cutout(tmp)
-        test_server(tmp)
+        test_server()
         if "--generate" in args:
             i = args.index("--generate")
-            test_generate(args[i + 1], args[i + 2], tmp)
+            test_generate(args[i + 1], args[i + 2], tmp, "--shape-only" not in args, opt("--faces", 3400), opt("--texture", 2048))
     print("Selftest: " + ("all checks passed." if failures == 0 else f"{failures} check(s) failed."), flush=True)
     return 0 if failures == 0 else 1
 

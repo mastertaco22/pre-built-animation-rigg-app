@@ -16,10 +16,70 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows:
+  # Compiles the native parts of the photo-to-3D engine (Hunyuan3D 2.0's CUDA rasterizer and
+  # mesh helper) against the pinned torch/CUDA, so users need no Visual Studio or CUDA toolkit.
+  # Cached by the pinned versions: only rebuilt when engine/versions.json or the build script change.
+  engine-native:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Cache key
+        id: key
+        shell: bash
+        run: echo "key=engine-native-${{ hashFiles('engine/versions.json', 'engine/build_native.py') }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: engine-native
+          key: ${{ steps.key.outputs.key }}
+
+      - name: CUDA toolkit 12.6
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '12.6.3'
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas_dev", "cusparse_dev", "cusolver_dev", "curand_dev", "thrust", "visual_studio_integration"]'
+
+      - uses: actions/setup-python@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.11'
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.cache.outputs.cache-hit != 'true'
+
+      - name: Build rasterizer wheel and mesh helper
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $v = Get-Content engine/versions.json | ConvertFrom-Json
+          python -m pip install --upgrade pip
+          python -m pip install "torch==$($v.torch)" --index-url $v.torchIndex
+          python -m pip install setuptools==69.5.1 wheel ninja pybind11
+          git clone --filter=blob:none "https://github.com/$($v.hunyuan3d.repo).git" hy3d
+          git -C hy3d checkout $v.hunyuan3d.commit
+          python engine/build_native.py --src hy3d --out engine-native
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-native
+          path: engine-native
+          if-no-files-found: error
+
+  windows:
+    needs: engine-native
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-native
+          path: engine-native
 
       - uses: actions/setup-node@v4
         with:
