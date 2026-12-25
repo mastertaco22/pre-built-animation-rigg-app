@@ -15,6 +15,7 @@ export interface EngineStatus {
   modelsPresent: boolean
   engineDir: string
   freeGB: number | null
+  ramGB: number
   sizesGB: { packages: number, models: number }
   nativeAvailable: boolean
   versions: { torch: string, hunyuan3d: string }

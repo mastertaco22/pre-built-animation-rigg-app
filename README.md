@@ -93,9 +93,11 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    model and bakes them into a 2048 × 2048 (or 1024) texture.
 
 **What you need:** Windows 10/11, an NVIDIA graphics card with at least 6 GB of memory and driver 560 or
-newer, about 21 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
+newer, 16 GB of system memory or more, about 21 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
 (e.g. an 8 GB RTX 4060 laptop) the app uses a low-memory mode: the texture models wait in system memory
-and move to the GPU one at a time, so texturing takes a few minutes instead of under one. A
+and move to the GPU one at a time, so texturing takes a few minutes instead of under one. Those models then sit in system memory, so with 16 GB
+close big programs (browsers, games) while texturing; the engine drops the shape model before texturing to
+make room. A
 1024 texture or turning off *Paint texture* uses less memory still.
 
 **Setup** (inside the app, once):

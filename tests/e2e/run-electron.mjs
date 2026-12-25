@@ -67,7 +67,11 @@ try {
   await page.click('[data-testid=mode-create]')
   if (process.env.CAR_E2E_ENGINE === '1') {
     // A real installed engine with downloaded models (CAR_ENGINE_DIR): photo -> cut-out -> shape -> rigger.
+    await page.waitForSelector('[data-testid=license-check]', { timeout: 60000 })
+    await page.check('[data-testid=license-check]')
+    await page.click('[data-testid=license-accept]')
     await page.waitForSelector('[data-testid=create-work]', { timeout: 60000 })
+    check(true, 'installed engine and models recognised')
     await page.setInputFiles('[data-testid=photo-input]', process.env.CAR_E2E_PHOTO)
     await page.waitForSelector('[data-testid=cutout-img]', { timeout: 300000 })
     check(true, 'photo cut out by the engine')

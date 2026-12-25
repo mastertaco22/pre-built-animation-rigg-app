@@ -59,6 +59,7 @@ function Setup () {
         <strong>{status.gpu.reason}</strong>
       </div>
       {!status.nativeAvailable && <p className="warn">This copy of the app has no prebuilt engine parts. Use the Windows installer from the release page.</p>}
+      {status.gpu.lowMemory === true && status.ramGB < 15 && <p className="warn">This PC has {Math.round(status.ramGB)} GB of system memory. Low-memory mode keeps the texture models there, so 16 GB or more is needed (24 GB is comfortable). Texturing may fail; untextured shapes still work.</p>}
       {lowDisk && <p className="warn">Only {status.freeGB} GB free where the engine goes ({status.engineDir}); it needs about {needGB} GB.</p>}
 
       <ol className="setup-steps">

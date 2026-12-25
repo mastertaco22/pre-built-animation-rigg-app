@@ -140,6 +140,26 @@ def download_models(progress: Progress) -> None:
                 time.sleep(5 * attempt)
 
 
+def smooth_normals(mesh):
+    """Area-weighted smooth vertex normals, shared by vertices at the same position (UV seams split
+    vertices; without sharing, every seam would show as a crease). Hunyuan3D's output has no normals,
+    so viewers would shade it flat."""
+    import numpy as np
+
+    v = np.asarray(mesh.vertices)
+    f = np.asarray(mesh.faces)
+    _, group = np.unique(np.round(v, 6), axis=0, return_inverse=True)
+    group = group.reshape(-1)
+    weighted = np.asarray(mesh.face_normals) * np.asarray(mesh.area_faces)[:, None]
+    acc = np.zeros((group.max() + 1, 3))
+    for k in range(3):
+        np.add.at(acc, group[f[:, k]], weighted)
+    n = acc[group]
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    mesh.vertex_normals = n
+    return mesh
+
+
 class Engine:
     def __init__(self) -> None:
         add_source_to_path()
@@ -217,12 +237,19 @@ class Engine:
             self.shape.to("cuda")
         return self.shape
 
-    def _park_shape(self) -> None:
+    def _park_shape(self, free: bool = False) -> None:
+        """Gets the shape model off the GPU. With free=True it is dropped entirely: on 8 GB cards the
+        texture models are offloaded to system memory, and a 16 GB PC cannot hold both sets there."""
         import torch
 
-        if self.shape is not None and torch.cuda.is_available():
+        if self.shape is None:
+            return
+        if free:
+            self.shape = None
+        elif torch.cuda.is_available():
             self.shape.to("cpu")
-            gc.collect()
+        gc.collect()
+        if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
     def _load_paint(self, texture: int, progress: Progress):
@@ -280,7 +307,7 @@ class Engine:
             mesh = pipe(image=image, num_inference_steps=5, octree_resolution=octree, num_chunks=20000,
                         generator=torch.manual_seed(seed), output_type="trimesh")[0]
             times["shape"] = round(time.time() - t, 1)
-            self._park_shape()
+            self._park_shape(free=textured and gpu_info()["vramGB"] < OFFLOAD_BELOW_GB)
 
             progress("lowpoly", {"message": f"Reducing to about {faces:,} triangles…"})
             t = time.time()
@@ -303,7 +330,8 @@ class Engine:
             torch.cuda.empty_cache()
             raise EngineError("memory", "The graphics card ran out of memory. Close other programs that use the GPU "
                                         "(games, browsers with 3D tabs) or choose a 1024 texture, then try again.") from e
-        mesh.export(out_path)
+        smooth_normals(mesh)
+        mesh.export(out_path, include_normals=True)
         peak = torch.cuda.max_memory_allocated() / 1024**2 if torch.cuda.is_available() else None
         return {
             "path": out_path,

@@ -22,6 +22,9 @@ jobs:
   engine-native:
     # CUDA 12.6's nvcc accepts Visual Studio 2017-2022 only; windows-latest has moved past that.
     runs-on: windows-2022
+    # The build is handed to the next jobs through the Actions cache (artifact storage is limited).
+    outputs:
+      key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
 
@@ -30,7 +33,7 @@ jobs:
         shell: bash
         run: echo "key=engine-native-${{ hashFiles('engine/versions.json', 'engine/build_native.py') }}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: cache
         with:
           path: engine-native
@@ -65,11 +68,11 @@ jobs:
           python engine/build_native.py --src hy3d --out engine-native
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
         with:
-          name: engine-native
           path: engine-native
-          if-no-files-found: error
+          key: ${{ steps.key.outputs.key }}
 
   # Runs the app's real engine installer on a clean Windows machine (no GPU there, so it checks the
   # install, the imports and the CPU paths; image-to-3D itself needs the user's NVIDIA card).
@@ -79,10 +82,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: engine-native
           path: engine-native
+          key: ${{ needs.engine-native.outputs.key }}
+          fail-on-cache-miss: true
 
       - uses: actions/setup-node@v4
         with:
@@ -102,10 +106,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/cache/restore@v4
         with:
-          name: engine-native
           path: engine-native
+          key: ${{ needs.engine-native.outputs.key }}
+          fail-on-cache-miss: true
 
       - uses: actions/setup-node@v4
         with:

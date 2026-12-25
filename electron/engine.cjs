@@ -12,6 +12,7 @@ const path = require('node:path')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const { spawn, execFile } = require('node:child_process')
+const os = require('node:os')
 const { Readable } = require('node:stream')
 const { pipeline } = require('node:stream/promises')
 const plan = require('./engine-plan.cjs')
@@ -158,6 +159,7 @@ async function status () {
     modelsPresent: installedOk() && modelsPresent(),
     engineDir: engineRoot(),
     freeGB: await freeDiskGB(engineRoot()),
+    ramGB: Math.round(os.totalmem() / 1073741824 * 10) / 10,
     sizesGB: plan.SIZES,
     nativeAvailable: fs.existsSync(path.join(nativeDir(), 'native.json')),
     versions: { torch: v.torch, hunyuan3d: v.hunyuan3d.commit.slice(0, 7) }
