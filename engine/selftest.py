@@ -114,6 +114,98 @@ def test_low_memory_parts() -> None:
           "on-demand texture model: loaded for its step, freed afterwards")
 
 
+def test_photo_bake() -> None:
+    """The photo-keeping bake (photo_bake.py) on synthetic data: no AI models needed."""
+    import cv2
+    import numpy as np
+    import torch
+    import trimesh
+
+    import photo_bake
+    from hunyuan_engine import add_source_to_path
+
+    # Lining up: the same blob, photographed smaller and off-centre.
+    sil = np.zeros((256, 256), bool)
+    cv2.ellipse(sil.view(np.uint8), (128, 140), (60, 90), 0, 0, 360, 1, -1)
+    sil[40:70, 110:146] = True  # a "head" so the shape is not symmetric top to bottom
+    rgba = np.zeros((300, 300, 4), np.uint8)
+    small = cv2.resize(sil.astype(np.uint8) * 255, (180, 180), interpolation=cv2.INTER_NEAREST)
+    rgba[50:230, 90:270, 3] = small
+    rgba[..., :3] = 200
+    _, cover, iou = photo_bake.align_photo(rgba, sil)
+    check(iou > 0.95, f"photo alignment: overlap {iou:.3f} after scale and shift (expected > 0.95)")
+
+    # Colour matching recovers a known colour change.
+    rng = np.random.default_rng(1)
+    src = rng.uniform(0.1, 0.9, (5000, 3))
+    a_true = np.array([[1.1, 0.05, 0.0], [0.0, 0.9, 0.1], [0.05, 0.0, 1.2]])
+    dst = src @ a_true.T + np.array([0.02, -0.03, 0.01])
+    a, b = photo_bake.fit_color_transform(src, dst)
+    err = float(np.abs(src @ a.T + b - dst).mean())
+    check(err < 0.01, f"colour matching: error {err:.4f} after fitting (expected < 0.01)")
+
+    # Per-colour correction: purple spikes become pink, the green body stays green.
+    green, purple, pink = np.array([0.3, 0.7, 0.3]), np.array([0.55, 0.25, 0.7]), np.array([0.9, 0.35, 0.55])
+    src = np.concatenate([green + rng.normal(0, 0.02, (30000, 3)), purple + rng.normal(0, 0.02, (10000, 3))])
+    dst = np.concatenate([src[:30000], pink + (src[30000:] - purple)])
+    centers, offsets = photo_bake.fit_palette(np.clip(src, 0, 1), np.clip(dst, 0, 1))
+    out = photo_bake.apply_palette(np.stack([green, purple]), centers, offsets)
+    check(np.abs(out[0] - green).max() < 0.03 and np.abs(out[1] - pink).max() < 0.08,
+          f"per-colour correction: green {np.round(out[0], 2)} (stays), purple -> {np.round(out[1], 2)} (pink {pink})")
+
+    # Local correction: a photo shifted by 4 pixels is moved back onto the view.
+    view = np.zeros((256, 256, 3), np.float32)
+    cv2.circle(view, (128, 128), 70, (0.2, 0.4, 0.8), -1)
+    cv2.circle(view, (110, 110), 12, (1, 1, 1), -1)
+    shifted = np.roll(view, (4, 4), axis=(0, 1))
+    fixed, _, _ = photo_bake.refine_with_flow(shifted, np.ones((256, 256), np.float32), view)
+    before, after = float(np.abs(shifted - view).mean()), float(np.abs(fixed - view).mean())
+    check(after < 0.5 * before, f"optical-flow correction: error {before:.4f} -> {after:.4f}")
+
+    add_source_to_path()
+    from hy3dgen.texgen.differentiable_renderer.mesh_render import MeshRender
+    from hy3dgen.texgen.utils.uv_warp_utils import mesh_uv_wrap
+    from PIL import Image
+
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+
+    # Finding the photo's camera: a lopsided model photographed from the side and above.
+    body = trimesh.creation.box(extents=[1.2, 0.5, 0.7])
+    head = trimesh.creation.icosphere(subdivisions=2, radius=0.3)
+    head.apply_translation([0.6, 0.1, 0.45])
+    tail = trimesh.creation.box(extents=[0.6, 0.15, 0.15])
+    tail.apply_translation([-0.85, 0.0, 0.1])
+    model = trimesh.util.concatenate([body, head, tail])
+    render = MeshRender(default_resolution=256, texture_size=256, device=dev)
+    render.load_mesh(mesh_uv_wrap(model))
+    seen = photo_bake.silhouette(render, 20, 40, 256)
+    shot = np.zeros((256, 256, 4), np.uint8)
+    shot[seen] = [200, 120, 90, 255]
+    elev, azim, iou, _ = photo_bake.find_photo_view(render, shot)
+    check(iou > 0.95, f"photo camera search: found elevation {elev:g}, azimuth {azim:g} "
+                      f"(photo taken at 20, 40), outline overlap {iou:.3f}")
+
+    # Whole bake on a sphere: generated views in a drifted colour, a photo in the true colour.
+    render = MeshRender(default_resolution=256, texture_size=256, device=dev)
+    render.load_mesh(mesh_uv_wrap(trimesh.creation.icosphere(subdivisions=4)))
+    elevs, azims, weights = [0, 0, 0, 0, 90, -90], [0, 90, 180, 270, 0, 180], [1, 0.1, 0.5, 0.1, 0.05, 0.05]
+    drift, true = (0.45, 0.30, 0.60), (0.80, 0.30, 0.55)  # purple where the photo is pink
+    views = [Image.new("RGB", (256, 256), tuple(int(c * 255) for c in drift)) for _ in elevs]
+    photo = np.zeros((256, 256, 4), np.uint8)
+    disc = photo_bake.silhouette(render, 0, 0, 256)
+    photo[disc, :3] = [int(c * 255) for c in true]
+    photo[disc, 3] = 255
+    plain, mask, _ = photo_bake.bake(render, views, elevs, azims, weights, 4, None)
+    kept, mask2, info = photo_bake.bake(render, views, elevs, azims, weights, 4, photo)
+    target = torch.tensor(true, device=plain.device)
+    m = mask[..., 0]
+    e_plain = float((plain[m] - target).abs().mean())
+    e_kept = float((kept[mask2[..., 0]] - target).abs().mean())
+    check(info.get("overlap", 0) > 0.9 and e_kept < 0.5 * e_plain,
+          f"bake with the photo: colour error {e_plain:.3f} -> {e_kept:.3f} over the whole texture "
+          f"(overlap {info.get('overlap', 0):.2f})")
+
+
 def make_test_photo(path: str) -> None:
     from PIL import Image, ImageDraw
 
@@ -198,6 +290,7 @@ def main() -> int:
         guarded(test_rasterizer)
         guarded(test_mesh_tools)
         guarded(test_low_memory_parts)
+        guarded(test_photo_bake)
         if "--offline" not in args:
             guarded(test_cutout, tmp)
         guarded(test_server)

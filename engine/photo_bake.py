@@ -1,0 +1,378 @@
+"""
+Texture baking that keeps the user's photo, for Creature Auto Rigger.
+
+Tencent's texture step (Hunyuan3DPaintPipeline) never puts the photo itself on the model: it paints
+six new views at 512 x 512 from a light-removed copy of the photo and blends those. The texture then
+loses detail (eyes, markings) and colours drift (pink turns purple). This module replaces the
+blending step:
+
+  1. the six generated views are baked exactly as Tencent bakes them (same cameras, weights, cos^4);
+  2. the camera the photo was taken from is found: the shape model turns the subject to face
+     forward, so a three-quarter photo matches the model seen from the side and a little above.
+     Views around the model are compared with the photo's outline, and the best match is lined up
+     (scale and shift);
+  3. small local offsets (an eye or a spike a few pixels off) are corrected with optical flow
+     against the generated texture seen from that camera;
+  4. the generated colours are matched to the photo where both see the model (a 3x3 colour
+     transform, held close to "no change", then per-colour corrections from a small palette), which
+     fixes the drift on the parts the photo does not show;
+  5. the photo is projected from its camera with a high weight, fading out where the surface turns
+     away from it, so what the photo shows keeps the photo's own detail.
+
+When even the best view overlaps the photo's outline too little (the shape came out different from
+the photo) steps 2-5 are skipped and the result is Tencent's.
+"""
+from __future__ import annotations
+
+from typing import Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+# The photo's weight against the generated front view (Tencent's weights: front 1, back 0.5, sides 0.1).
+PHOTO_WEIGHT = 8.0
+# The photo fades out between these cosines of the angle between surface and camera (60 and 35 degrees).
+PHOTO_FADE = (0.5, 0.82)
+# Longest local correction by optical flow, as a fraction of the view (3 % = 15 px at 512).
+MAX_FLOW = 0.03
+# Below this silhouette overlap (intersection over union) the photo is not used.
+MIN_OVERLAP = 0.80
+# How strongly the colour transform is held to "no change" (relative to the number of texels).
+COLOR_HOLD = 0.01
+# How much of the cut-out's edge is not used, as a fraction of the subject's size.
+EDGE_TRIM = 0.015
+# Per-colour correction: how many colour groups, and how far (Lab units) a group's correction reaches.
+PALETTE_SIZE = 8
+PALETTE_REACH = 12.0
+# Cameras tried for the photo: all around at these heights (degrees; positive looks down on the model).
+SEARCH_ELEVS = (-10, 0, 10, 20, 30)
+SEARCH_AZIM_STEP = 10
+FIT = 256  # size at which outlines are compared
+
+Log = Callable[[str], None]
+
+
+def silhouette(render, elev: float, azim: float, res: int) -> np.ndarray:
+    """Which pixels of view (elev, azim) the model covers, in the same frame back_project uses."""
+    _, pos_clip = render.get_pos_from_mvp(elev, azim, None, None)
+    rast, _ = render.raster_rasterize(pos_clip, render.pos_idx, resolution=[res, res])
+    return (rast[0, ..., -1] > 0).cpu().numpy()
+
+
+def render_texture(render, texture, elev: float, azim: float, res: int) -> np.ndarray:
+    """The model with `texture` (T x T x 3 torch) seen from (elev, azim): res x res x 3, 0..1, black
+    background. Samples the texture the way back_project writes it (row = v, column = u).
+    (MeshRender.render does not work with the custom rasterizer in this Hunyuan3D-2 version.)"""
+    import torch
+    import torch.nn.functional as F
+
+    _, pos_clip = render.get_pos_from_mvp(elev, azim, None, None)
+    rast, _ = render.raster_rasterize(pos_clip, render.pos_idx, resolution=[res, res])
+    uv, _ = render.raster_interpolate(render.vtx_uv[None, ...], rast, render.uv_idx)
+    grid = uv[..., :2].reshape(1, res, res, 2) * 2 - 1
+    tex = texture.permute(2, 0, 1)[None].to(grid.dtype)
+    image = F.grid_sample(tex, grid, mode="bilinear", align_corners=True)[0].permute(1, 2, 0)
+    visible = (rast[0, ..., -1:] > 0).to(image.dtype)
+    return (image * visible).cpu().numpy().astype(np.float32)
+
+
+def _bbox(mask: np.ndarray) -> Tuple[float, float, float, float]:
+    ys, xs = np.nonzero(mask)
+    return float(ys.min()), float(ys.max() + 1), float(xs.min()), float(xs.max() + 1)
+
+
+def _photo_to_view(scale: float, cy_p: float, cx_p: float, cy_v: float, cx_v: float) -> np.ndarray:
+    """2x3 affine matrix taking photo pixels to view pixels: v = c_v + scale * (p - c_p)."""
+    return np.array([[scale, 0.0, cx_v - scale * cx_p], [0.0, scale, cy_v - scale * cy_p]], dtype=np.float64)
+
+
+def _overlap(alpha: np.ndarray, sil: np.ndarray, m: np.ndarray) -> float:
+    import cv2
+
+    warped = cv2.warpAffine(alpha, m, (sil.shape[1], sil.shape[0]), flags=cv2.INTER_LINEAR) > 0.5
+    union = np.logical_or(warped, sil).sum()
+    return float(np.logical_and(warped, sil).sum() / union) if union else 0.0
+
+
+def _bbox_fit(alpha: np.ndarray, sil: np.ndarray):
+    py0, py1, px0, px1 = _bbox(alpha > 0.5)
+    vy0, vy1, vx0, vx1 = _bbox(sil)
+    scale = 0.5 * ((vy1 - vy0) / (py1 - py0) + (vx1 - vx0) / (px1 - px0))
+    return scale, ((py0 + py1) / 2, (px0 + px1) / 2), ((vy0 + vy1) / 2, (vx0 + vx1) / 2)
+
+
+def fit_photo(alpha: np.ndarray, sil: np.ndarray) -> Tuple[float, np.ndarray]:
+    """Best uniform scale and shift of the photo's coverage (H x W, 0..1) onto a silhouette (bool):
+    from the two bounding boxes, then the best overlap within scale +-8 % and shift +-4 %, then a
+    finer pass. Returns the overlap (intersection over union) and the 2x3 photo-to-view matrix."""
+    size = sil.shape[0]
+    scale0, cp, cv = _bbox_fit(alpha, sil)
+    best = (_overlap(alpha, sil, _photo_to_view(scale0, cp[0], cp[1], cv[0], cv[1])), scale0, 0.0, 0.0)
+    for span_s, span_t, steps in ((0.08, 0.04 * size, 4), (0.02, 0.008 * size, 2)):
+        _, s_c, dy_c, dx_c = best
+        for s in np.linspace(s_c * (1 - span_s), s_c * (1 + span_s), 2 * steps + 1):
+            for dy in np.linspace(dy_c - span_t, dy_c + span_t, 2 * steps + 1):
+                for dx in np.linspace(dx_c - span_t, dx_c + span_t, 2 * steps + 1):
+                    o = _overlap(alpha, sil, _photo_to_view(s, cp[0], cp[1], cv[0] + dy, cv[1] + dx))
+                    if o > best[0]:
+                        best = (o, s, dy, dx)
+    iou, s, dy, dx = best
+    return iou, _photo_to_view(s, cp[0], cp[1], cv[0] + dy, cv[1] + dx)
+
+
+def warp_photo(rgba: np.ndarray, m: np.ndarray, fit_size: int, res: int) -> Tuple[np.ndarray, np.ndarray]:
+    """The photo's colours (res x res x 3, 0..1) and coverage (res x res) in the view's frame, from a
+    matrix found at fit_size."""
+    import cv2
+
+    m = m * (res / fit_size)
+    rgb = cv2.warpAffine(rgba[..., :3].astype(np.float32) / 255.0, m, (res, res), flags=cv2.INTER_LINEAR)
+    cover = cv2.warpAffine(rgba[..., 3].astype(np.float32) / 255.0, m, (res, res), flags=cv2.INTER_LINEAR)
+    return rgb, cover
+
+
+def _photo_alpha(rgba: np.ndarray) -> np.ndarray:
+    """The photo's coverage, shrunk so its longer side is about FIT pixels (fitting is done small)."""
+    import cv2
+
+    alpha = rgba[..., 3].astype(np.float32) / 255.0
+    k = FIT / max(alpha.shape)
+    if k < 1:
+        alpha = cv2.resize(alpha, (max(1, round(alpha.shape[1] * k)), max(1, round(alpha.shape[0] * k))),
+                           interpolation=cv2.INTER_AREA)
+    return alpha, k
+
+
+def align_photo(rgba: np.ndarray, sil: np.ndarray) -> Tuple[np.ndarray, np.ndarray, float]:
+    """Lines the photo (H x W x 4, uint8, transparent background) up with one silhouette (R x R bool).
+    Returns the photo's colours and coverage in the view's frame and the overlap reached."""
+    import cv2
+
+    res = sil.shape[0]
+    alpha, k = _photo_alpha(rgba)
+    if (alpha > 0.5).sum() < 16 or sil.sum() < 16:
+        return np.zeros((res, res, 3), np.float32), np.zeros((res, res), np.float32), 0.0
+    small = cv2.resize(sil.astype(np.float32), (FIT, FIT), interpolation=cv2.INTER_AREA) > 0.5
+    iou, m = fit_photo(alpha, small)
+    m = m @ np.array([[k, 0, 0], [0, k, 0], [0, 0, 1]])  # from full-size photo pixels
+    rgb, cover = warp_photo(rgba, m, FIT, res)
+    return rgb, cover, iou
+
+
+def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None) -> Tuple[float, float, float, np.ndarray]:
+    """The camera (elevation, azimuth) whose view of the model matches the photo's outline best.
+    Every SEARCH_AZIM_STEP degrees at each SEARCH_ELEVS height with a quick box fit, then a full fit
+    for the five best, then 5-degree steps around the winner. Returns elev, azim, overlap and the
+    photo-to-view matrix (at FIT size, for the full-size photo)."""
+    alpha, k = _photo_alpha(rgba)
+    if (alpha > 0.5).sum() < 16:
+        return 0.0, 0.0, 0.0, np.eye(3)[:2]
+    to_full = np.array([[k, 0, 0], [0, k, 0], [0, 0, 1]])
+    quick: List[Tuple[float, float, float]] = []
+    for elev in SEARCH_ELEVS:
+        for azim in range(-180, 180, SEARCH_AZIM_STEP):
+            sil = silhouette(render, elev, azim, FIT)
+            if sil.sum() < 16:
+                continue
+            s, cp, cv = _bbox_fit(alpha, sil)
+            quick.append((_overlap(alpha, sil, _photo_to_view(s, cp[0], cp[1], cv[0], cv[1])), elev, azim))
+    quick.sort(reverse=True)
+    best = (0.0, 0.0, 0.0, np.eye(3)[:2])
+    tried = set()
+
+    def full(elev: float, azim: float) -> None:
+        nonlocal best
+        if (elev, azim) in tried:
+            return
+        tried.add((elev, azim))
+        iou, m = fit_photo(alpha, silhouette(render, elev, azim, FIT))
+        if iou > best[0]:
+            best = (iou, elev, azim, m)
+
+    for _, elev, azim in quick[:5]:
+        full(elev, azim)
+    _, e0, a0, _ = best
+    for de in (-5, 0, 5):
+        for da in (-5, 0, 5):
+            full(e0 + de, a0 + da)
+    iou, elev, azim, m = best
+    log(f"photo camera: elevation {elev:g}, azimuth {azim:g} (overlap {iou:.2f})")
+    return elev, azim, iou, m @ to_full
+
+
+def refine_with_flow(rgb: np.ndarray, cover: np.ndarray, reference: np.ndarray,
+                     max_shift: float = MAX_FLOW) -> Tuple[np.ndarray, np.ndarray, float]:
+    """Fixes small local offsets left after lining up (a beak or an eye a few pixels off): the
+    reference (the generated texture seen from the photo's camera) fits the model exactly, so the
+    optical flow from it to the photo says where each surface point sits in the photo. Works at
+    512 x 512; shifts longer than max_shift (a fraction of the view) are cut short. Returns the photo
+    and its coverage warped onto the model, and the median shift in pixels of the view."""
+    import cv2
+
+    res = rgb.shape[0]
+    work = 512
+    small_rgb = cv2.resize(rgb, (work, work), interpolation=cv2.INTER_AREA)
+    small_cover = cv2.resize(cover, (work, work), interpolation=cv2.INTER_AREA)[..., None]
+    view = cv2.resize(reference.astype(np.float32), (work, work), interpolation=cv2.INTER_AREA)
+    # Outside the photo, show the reference itself so the outline does not pull the flow.
+    photo = small_rgb * small_cover + view * (1 - small_cover)
+    gray = lambda im: cv2.cvtColor((np.clip(im, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+    flow = dis.calc(gray(view), gray(photo), None)  # reference(p) ~ photo(p + flow(p))
+    length = np.linalg.norm(flow, axis=-1, keepdims=True)
+    limit = max_shift * work
+    flow = flow * np.minimum(1.0, limit / np.maximum(length, 1e-6))
+    flow = cv2.resize(flow, (res, res), interpolation=cv2.INTER_LINEAR) * (res / work)
+    ys, xs = np.mgrid[0:res, 0:res].astype(np.float32)
+    map_x, map_y = xs + flow[..., 0], ys + flow[..., 1]
+    warped_rgb = cv2.remap(rgb, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    warped_cover = cv2.remap(cover, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return warped_rgb, warped_cover, float(np.median(np.linalg.norm(flow, axis=-1)))
+
+
+def fit_color_transform(src: np.ndarray, dst: np.ndarray, hold: float = COLOR_HOLD) -> Tuple[np.ndarray, np.ndarray]:
+    """dst ~ src @ A.T + b over matching colours (N x 3, 0..1), held towards A = I, b = 0 by `hold`
+    (ridge regression), refitted once without the 10 % worst matches (parts that differ in shape)."""
+    n = len(src)
+    keep = np.ones(n, bool)
+    a, b = np.eye(3), np.zeros(3)
+    for _ in range(2):
+        x = np.concatenate([src[keep], np.ones((keep.sum(), 1))], axis=1)
+        lam = hold * keep.sum()
+        reg = lam * np.eye(4)
+        w0 = np.concatenate([np.eye(3), np.zeros((1, 3))], axis=0)  # 4 x 3: identity, no offset
+        w = np.linalg.solve(x.T @ x + reg, x.T @ dst[keep] + reg @ w0)
+        a, b = w[:3].T, w[3]
+        err = np.linalg.norm(src @ a.T + b - dst, axis=1)
+        keep = err <= np.quantile(err, 0.9)
+    return a, b
+
+
+def _lab(rgb: np.ndarray) -> np.ndarray:
+    import cv2
+
+    return cv2.cvtColor(np.clip(rgb, 0, 1).astype(np.float32).reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3)
+
+
+def _rgb(lab: np.ndarray) -> np.ndarray:
+    import cv2
+
+    return np.clip(cv2.cvtColor(lab.astype(np.float32).reshape(-1, 1, 3), cv2.COLOR_LAB2RGB).reshape(-1, 3), 0, 1)
+
+
+def fit_palette(src: np.ndarray, dst: np.ndarray, k: int = PALETTE_SIZE) -> Tuple[np.ndarray, np.ndarray]:
+    """Per-colour corrections, for drift a single transform cannot undo (purple spikes on a green body
+    that should be pink): the generated colours (N x 3, 0..1) are grouped into k colours (k-means in
+    Lab), and each group gets the median Lab difference to the photo. Small groups are trusted less.
+    Returns the group colours and their corrections (k x 3 each, Lab)."""
+    import cv2
+
+    s_lab, d_lab = _lab(src), _lab(dst)
+    k = max(1, min(k, len(src) // 50))
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.5)
+    cv2.setRNGSeed(0)
+    _, labels, centers = cv2.kmeans(s_lab.astype(np.float32), k, None, criteria, 3, cv2.KMEANS_PP_CENTERS)
+    labels = labels.ravel()
+    offsets = np.zeros_like(centers)
+    for i in range(k):
+        members = labels == i
+        n = int(members.sum())
+        if n:
+            offsets[i] = np.median(d_lab[members] - s_lab[members], axis=0) * (n / (n + 200.0))
+    return centers, offsets
+
+
+def apply_palette(colors: np.ndarray, centers: np.ndarray, offsets: np.ndarray,
+                  reach: float = PALETTE_REACH) -> np.ndarray:
+    """Moves each colour (M x 3, 0..1) by the corrections of the group colours near it (Gaussian in Lab,
+    `reach` units wide). Colours far from every group (not seen in the photo) stay as they are."""
+    lab = _lab(colors)
+    out = lab.copy()
+    for start in range(0, len(lab), 1 << 20):  # in chunks: 2048 x 2048 textures have 4 million texels
+        part = lab[start:start + (1 << 20)]
+        d2 = ((part[:, None, :] - centers[None]) ** 2).sum(-1)
+        w = np.exp(-d2 / (2 * reach ** 2))
+        out[start:start + len(part)] = part + (w @ offsets) / np.maximum(w.sum(1, keepdims=True), 1.0)
+    return _rgb(out)
+
+
+def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[np.ndarray],
+         log: Log = lambda _: None) -> Tuple["object", "object", Dict[str, float]]:
+    """Bakes the generated views (PIL images at the render size) and, when it lines up, the photo.
+    Returns the texture (T x T x 3 torch, 0..1), the painted mask (T x T x 1 bool) and some numbers
+    for the log."""
+    import cv2
+    import torch
+
+    info: Dict[str, float] = {}
+    tex_sum = None
+    weight_sum = None
+    for view, elev, azim, weight in zip(views, elevs, azims, weights):
+        tex, cos, _ = render.back_project(view, elev, azim)
+        w = weight * cos ** exp
+        if weight_sum is not None:  # Tencent's rule: skip a view that adds (almost) nothing new
+            seen = (w > 0).sum()
+            if seen == 0 or ((w > 0) & (weight_sum > 0)).sum() / seen > 0.99:
+                continue
+        tex_sum = tex * w if tex_sum is None else tex_sum + tex * w
+        weight_sum = w if weight_sum is None else weight_sum + w
+    generated = tex_sum / torch.clamp(weight_sum, min=1e-8)
+
+    if photo_rgba is None:
+        return generated, weight_sum > 1e-8, info
+    res = render.default_resolution[0]
+    p_elev, p_azim, iou, m = find_photo_view(render, photo_rgba, log)
+    info.update(overlap=round(iou, 3), elevation=p_elev, azimuth=p_azim)
+    if iou < MIN_OVERLAP:
+        log(f"photo overlap {iou:.2f} < {MIN_OVERLAP}: the shape differs from the photo, using generated views only")
+        return generated, weight_sum > 1e-8, info
+    # Trim the cut-out's edge (about 1.5 % of the subject's size): it often keeps a halo of the old
+    # background, which would be painted onto the model's outline.
+    edge = photo_rgba.copy()
+    ys, xs = np.nonzero(edge[..., 3] > 127)
+    trim = max(2, int(EDGE_TRIM * max(ys.ptp() + 1, xs.ptp() + 1))) | 1
+    edge[..., 3] = cv2.erode(edge[..., 3], np.ones((trim, trim), np.uint8))
+    rgb, cover = warp_photo(edge, m, FIT, res)
+
+    reference = render_texture(render, generated, p_elev, p_azim, res)
+    rgb, cover, shift = refine_with_flow(rgb, cover, reference)
+    info["flow_px"] = round(shift, 2)
+
+    # Keep away from the photo's outline, where its colours mix with the removed background.
+    erode = max(3, res // 170) | 1
+    cover = cv2.erode((cover > 0.5).astype(np.float32), np.ones((erode, erode), np.uint8))
+    cover = cv2.GaussianBlur(cover, (erode, erode), 0)
+    photo_tex, photo_cos, _ = render.back_project(rgb, p_elev, p_azim)
+    photo_cover, _, _ = render.back_project(cover[..., None], p_elev, p_azim)
+    # Full weight where the surface faces the camera, none from PHOTO_FADE[0] (about 60 degrees) on:
+    # at grazing angles one photo pixel covers a long strip of surface and smears.
+    facing = torch.clamp((photo_cos - PHOTO_FADE[0]) / (PHOTO_FADE[1] - PHOTO_FADE[0]), 0, 1)
+    photo_w = PHOTO_WEIGHT * facing ** 2 * torch.clamp(photo_cover, 0, 1) ** 2
+
+    # Colour match: where the photo is trusted and the generated views also painted.
+    both = ((photo_w > 0.8 * PHOTO_WEIGHT) & (weight_sum > 1e-8))[..., 0]
+    info["matched_texels"] = int(both.sum())
+    if both.sum() > 500:
+        src = generated[both].cpu().numpy().astype(np.float64)
+        dst = photo_tex[both].cpu().numpy().astype(np.float64)
+        before = float(np.abs(src - dst).mean())
+        # 1. one colour transform for the whole texture (brightness, white balance) ...
+        a, b = fit_color_transform(src, dst)
+        if float(np.abs(np.clip(src @ a.T + b, 0, 1) - dst).mean()) >= before:
+            a, b = np.eye(3), np.zeros(3)
+        # 2. ... then per-colour corrections on top (purple spikes -> pink, without touching the greens).
+        moved = np.clip(src @ a.T + b, 0, 1)
+        centers, offsets = fit_palette(moved, dst)
+        after = float(np.abs(apply_palette(moved, centers, offsets) - dst).mean())
+        info["color_error_before"], info["color_error_after"] = round(before, 4), round(after, 4)
+        if after < before:
+            painted = (weight_sum > 1e-8)[..., 0]
+            colors = generated[painted].cpu().numpy().astype(np.float64)
+            colors = apply_palette(np.clip(colors @ a.T + b, 0, 1), centers, offsets)
+            generated = generated.clone()
+            generated[painted] = torch.tensor(colors, dtype=generated.dtype, device=generated.device)
+    log(f"photo projected: overlap {iou:.2f}, colour error {info.get('color_error_before', 0):.3f} -> "
+        f"{info.get('color_error_after', 0):.3f}")
+
+    total = weight_sum + photo_w
+    texture = (generated * weight_sum + photo_tex * photo_w) / torch.clamp(total, min=1e-8)
+    return texture, total > 1e-8, info

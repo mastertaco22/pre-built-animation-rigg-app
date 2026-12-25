@@ -89,8 +89,19 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
 2. **Hunyuan3D-DiT-v2-mini-Turbo** builds the shape (with FlashVDM for fast surface extraction);
 3. loose bits are removed and the mesh is reduced to the triangle count you chose (*Low poly* = 3,400,
    about what Meshy's low-poly models have);
-4. **Hunyuan3D-Paint-v2-0-Turbo** unwraps UVs, removes lighting from the photo, paints six views of the
-   model and bakes them into a 2048 × 2048 (or 1024) texture.
+4. **Hunyuan3D-Paint-v2-0-Turbo** unwraps UVs, removes lighting from the photo and paints six views of
+   the model;
+5. the app bakes those views into a 2048 × 2048 (or 1024) texture together with **your photo itself**
+   (`engine/photo_bake.py`). Tencent's own bake uses only the six painted views, which are 512 × 512 and
+   drawn from a washed-out, light-removed copy of the photo, so the front loses detail (eyes, markings)
+   and colours drift (pink spikes turn purple). The shape model turns the subject to face forward, so
+   the app first finds the camera your photo was taken from (it compares the photo's outline with the
+   model seen from every 10° around and from -10° to 30° up, then refines). It then lines the photo up,
+   corrects small local offsets with optical flow, projects it onto the surfaces that face that camera,
+   and colour-matches the painted parts the photo does not show (one colour transform, then per-colour
+   corrections, so purple spikes turn pink without changing a green body). If the shape came out too
+   different from the photo (outline overlap below 80 % from every angle), it falls back to Tencent's
+   bake. `engine.log` records the camera, overlap and colour error for each model.
 
 **What you need:** Windows 10/11, an NVIDIA graphics card with at least 6 GB of memory and driver 560 or
 newer, 16 GB of system memory or more, about 25 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
@@ -125,8 +136,10 @@ lit; a plain background helps the cut-out. If the result has a defect, try anoth
 
 **Honest limits:**
 
-* The texture is painted from what the photo shows plus generated views of the rest; the back and
-  underside are invented and can be blurrier or different from what you expect.
+* The front of the texture comes from your photo, including any lighting and shadows in it (a photo
+  with flat, even light gives the cleanest texture). The back and underside are invented by the paint
+  model and can be blurrier or different from what you expect; they are colour-matched to the photo
+  but not copied from it.
 * Thin parts (fingers, straps, antennae) can merge or break.
 * Hunyuan3D 2.0 is a step behind the newest commercial generators (and behind Hunyuan3D 2.1/3.0,
   which need 16–24 GB or more of graphics memory, or run only in Tencent's cloud). Expect results close to,

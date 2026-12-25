@@ -7,7 +7,8 @@ re-implements the models. The steps are the ones of Hunyuan3D-2's gradio_app.py:
   1. background removal (rembg)              - hy3dgen.rembg.BackgroundRemover
   2. shape: Hunyuan3D-DiT-v2-mini-Turbo      - Hunyuan3DDiTFlowMatchingPipeline (+ FlashVDM on GPU)
   3. clean-up + low poly: floaters, degenerate faces, quadric reduction to the target face count
-  4. texture: Hunyuan3D-Paint-v2-0-Turbo     - Hunyuan3DPaintPipeline (UV unwrap, delight, 6 views, bake)
+  4. texture: Hunyuan3D-Paint-v2-0-Turbo     - Hunyuan3DPaintPipeline (UV unwrap, delight, 6 views), then
+     photo_bake.bake: the six views plus the photo itself, colour-matched (see photo_bake.py)
 
 Low graphics memory (the target is an 8 GB laptop GPU): the shape model is moved back to
 system memory before texturing, and the texture models use diffusers' model CPU offload,
@@ -320,6 +321,55 @@ def use_low_memory_vae_loader() -> None:
     ShapeVAE._car_low_memory = True
 
 
+_PHOTO_PAINT = None
+
+
+def photo_paint_class():
+    """Hunyuan3DPaintPipeline whose last step (baking the six views into the texture) is
+    photo_bake.bake: the user's photo is projected onto the front and the generated colours are
+    matched to it. Everything before that step is Tencent's __call__ unchanged."""
+    global _PHOTO_PAINT
+    if _PHOTO_PAINT is not None:
+        return _PHOTO_PAINT
+    import numpy as np
+    import torch
+    from hy3dgen.texgen.pipelines import Hunyuan3DPaintPipeline
+    from hy3dgen.texgen.utils.uv_warp_utils import mesh_uv_wrap
+    from PIL import Image
+
+    import photo_bake
+
+    class PhotoPaint(Hunyuan3DPaintPipeline):
+        bake_info: Dict[str, Any] = {}
+
+        @torch.no_grad()
+        def __call__(self, mesh, image):
+            photo = image if isinstance(image, Image.Image) else Image.open(image)
+            prompt = self.recenter_image(photo)
+            prompt = self.models["delight_model"](prompt)
+            mesh = mesh_uv_wrap(mesh)
+            self.render.load_mesh(mesh)
+            cfg = self.config
+            elevs, azims, weights = cfg.candidate_camera_elevs, cfg.candidate_camera_azims, cfg.candidate_view_weights
+            normal_maps = self.render_normal_multiview(elevs, azims, use_abs_coor=True)
+            position_maps = self.render_position_multiview(elevs, azims)
+            camera_info = [(((azim // 30) + 9) % 12) // {-20: 1, 0: 1, 20: 1, -90: 3, 90: 3}[elev]
+                           + {-20: 0, 0: 12, 20: 24, -90: 36, 90: 40}[elev] for azim, elev in zip(azims, elevs)]
+            views = self.models["multiview_model"]([prompt], normal_maps + position_maps, camera_info)
+            views = [v.resize((cfg.render_size, cfg.render_size)) for v in views]
+            rgba = np.asarray(photo.convert("RGBA")) if photo.mode in ("RGBA", "LA", "P") else None
+            texture, mask, self.bake_info = photo_bake.bake(
+                self.render, views, elevs, azims, weights, cfg.bake_exp, rgba,
+                log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+            mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
+            texture = self.texture_inpaint(texture, mask_np)
+            self.render.set_texture(texture)
+            return self.render.save_mesh()
+
+    _PHOTO_PAINT = PhotoPaint
+    return PhotoPaint
+
+
 def build_six_view_model(cfg, device: str):
     """Tencent's Multiview_Diffusion_Net with the UNet (3.4 GB) loaded straight onto `device`, never
     through system memory. The text encoder and VAE (about 0.8 GB together) wait in
@@ -473,7 +523,7 @@ class Engine:
 
     def _load_paint(self, texture: int, progress: Progress):
         import torch
-        from hy3dgen.texgen.pipelines import Hunyuan3DPaintPipeline, Hunyuan3DTexGenConfig
+        from hy3dgen.texgen.pipelines import Hunyuan3DTexGenConfig
 
         if not torch.cuda.is_available():
             raise EngineError("no-gpu", "Texturing needs an NVIDIA graphics card (CUDA).")
@@ -489,7 +539,7 @@ class Engine:
         cfg.render_size = texture
         use_low_memory_unet_loader()
         if gpu_info()["vramGB"] >= OFFLOAD_BELOW_GB:
-            paint = Hunyuan3DPaintPipeline(cfg)  # Tencent's normal path: both models stay on the GPU
+            paint = photo_paint_class()(cfg)  # Tencent's normal path: both models stay on the GPU
         else:
             paint = self._on_demand_paint(cfg, progress)
         self.paint = paint
@@ -506,7 +556,6 @@ class Engine:
         which a 16 GB PC with programs open does not have."""
         import copy
 
-        from hy3dgen.texgen.pipelines import Hunyuan3DPaintPipeline
         from hy3dgen.texgen.utils.dehighlight_utils import Light_Shadow_Remover
         from hy3dgen.texgen.utils.multiview_utils import Multiview_Diffusion_Net
 
@@ -515,7 +564,7 @@ class Engine:
             c.device = "cuda"
             return Light_Shadow_Remover(c)
 
-        class OnDemandPaint(Hunyuan3DPaintPipeline):
+        class OnDemandPaint(photo_paint_class()):
             def load_models(self):  # called by Hunyuan3DPaintPipeline.__init__
                 self.models["delight_model"] = OnDemandModel("light-removal model", 3.0, delight, progress)
                 self.models["multiview_model"] = OnDemandModel("six-view texture model", 2.5,
@@ -562,12 +611,14 @@ class Engine:
             mesh = FaceReducer()(mesh, max_facenum=faces)
             times["lowpoly"] = round(time.time() - t, 1)
 
+            photo_info: Dict[str, Any] = {}
             if textured:
                 paint = self._load_paint(texture, progress)
                 progress("texture", {"message": "Painting the texture (this is the slow part)…"})
                 t = time.time()
                 mesh = paint(mesh, image=image)
                 times["texture"] = round(time.time() - t, 1)
+                photo_info = dict(getattr(paint, "bake_info", {}))
         except torch.cuda.OutOfMemoryError as e:  # type: ignore[attr-defined]
             self._park_shape()
             self.paint = None
@@ -587,4 +638,7 @@ class Engine:
             "seconds": round(time.time() - t0, 1),
             "times": times,
             "peakMB": round(peak) if peak else None,
+            # How the photo was used for the texture: overlap with the model's silhouette (below
+            # photo_bake.MIN_OVERLAP the photo is not projected) and the colour match.
+            "photo": photo_info,
         }
