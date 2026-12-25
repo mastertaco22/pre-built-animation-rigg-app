@@ -96,8 +96,12 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
 newer, 16 GB of system memory or more, about 25 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
 (e.g. an 8 GB RTX 4060 laptop) the app uses a low-memory mode: the texture models wait in system memory
 and move to the GPU one at a time, so texturing takes a few minutes instead of under one. Those models then sit in system memory, so with 16 GB
-close big programs (browsers, games) while texturing; the engine drops the shape model before texturing to
-make room. A
+close big programs (browsers, games) while texturing. To fit in 16 GB the engine loads the models
+itself instead of with Tencent's loaders (same weights; the shape model needs well under 1 GB of RAM to
+load instead of about 8 GB), frees the shape model before texturing, and loads the two texture models one
+at a time, each only for its step. Before each big step it checks free memory and stops with advice
+rather than letting Windows run out (which can freeze the PC). Memory use at each step is written to
+`engine.log`. A
 1024 texture or turning off *Paint texture* uses less memory still.
 
 **Setup** (inside the app, once):

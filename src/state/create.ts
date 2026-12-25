@@ -248,6 +248,7 @@ function fmtMB (mb: number): string { return mb >= 1024 ? `${(mb / 1024).toFixed
 /** Advice for an error code from the engine. */
 export function errorAdvice (code: string): string | null {
   switch (code) {
+    case 'ram': return 'The engine stopped before Windows ran out of memory. With 16 GB, close other programs first; a 1024 texture also helps.'
     case 'memory': return 'Tip: a 1024 texture or turning off textures uses less graphics memory.'
     case 'offline': return 'The first install and the model download need the internet; after that it works offline.'
     case 'no-gpu': return 'You can still make an untextured shape: turn off "Paint texture".'

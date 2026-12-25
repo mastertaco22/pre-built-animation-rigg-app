@@ -212,6 +212,132 @@ def use_low_memory_unet_loader() -> None:
     multiview_utils.DiffusionPipeline = LowMemoryDiffusionPipeline
 
 
+def memory_text() -> str:
+    """One line for the log: system memory and GPU memory in use."""
+    import psutil
+    import torch
+
+    vm = psutil.virtual_memory()
+    rss = psutil.Process().memory_info().rss
+    line = f"RAM free {vm.available / 1024**3:.1f} of {vm.total / 1024**3:.1f} GB, engine uses {rss / 1024**3:.1f} GB"
+    if torch.cuda.is_available():
+        line += f"; GPU in use {torch.cuda.memory_allocated() / 1024**3:.1f} GB"
+    return line
+
+
+def need_memory(gb: float, what: str) -> None:
+    """Stops with advice instead of letting Windows run out of memory (which can freeze the PC)."""
+    import psutil
+
+    free = psutil.virtual_memory().available / 1024**3
+    print(f"[memory] before {what}: {memory_text()}", file=sys.stderr, flush=True)
+    if free < gb:
+        raise EngineError("ram", f"Not enough free memory for {what}: {free:.1f} GB free, about {gb:.0f} GB needed. "
+                                 "Close other programs (browsers, Discord, Steam, games) and try again.")
+
+
+def load_module_low_memory(build, ckpt_path: str, prefix: str, strict: bool, dtype, device):
+    """Builds a module and loads its weights like Tencent's loaders (build in fp32, load_state_dict,
+    then .to(device, dtype)) but without their memory peak: the weights are not allocated while
+    building (accelerate's init_empty_weights; small buffers are created normally), each tensor is
+    read from the .safetensors file on its own and converted to dtype, then the module moves to
+    the device. The values are the same as theirs."""
+    import torch
+    from accelerate import init_empty_weights
+    from safetensors import safe_open
+
+    with init_empty_weights(include_buffers=False):
+        module = build()
+    state = {}
+    with safe_open(ckpt_path, framework="pt", device="cpu") as f:
+        for key in f.keys():
+            if key.startswith(prefix):
+                state[key[len(prefix):]] = f.get_tensor(key).to(dtype)
+    module.load_state_dict(state, strict=strict, assign=True)
+    del state
+    # With strict=False Tencent's loader leaves the weights the file does not have at their random
+    # start values. Here they are the ShapeVAE encoder's, which generation never runs; zeros.
+    for name, param in list(module.named_parameters()):
+        if param.is_meta:
+            owner = module.get_submodule(name.rsplit(".", 1)[0]) if "." in name else module
+            setattr(owner, name.rsplit(".", 1)[-1], torch.nn.Parameter(torch.zeros(param.shape, dtype=dtype), requires_grad=param.requires_grad))
+    return module.to(device=device, dtype=dtype)
+
+
+def load_shape_pipeline(device: str, dtype):
+    """Hunyuan3DDiTFlowMatchingPipeline.from_single_file with load_module_low_memory. Tencent's loader
+    reads the whole 3.8 GB checkpoint and builds every model in fp32 first (about 11 GB of RAM);
+    this one needs about one model part at a time."""
+    import yaml
+    from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+    from hy3dgen.shapegen.pipelines import instantiate_from_config
+
+    folder = os.path.join(models_dir(), SHAPE_REPO, SHAPE_SUB)
+    ckpt = os.path.join(folder, "model.fp16.safetensors")
+    with open(os.path.join(folder, "config.yaml"), encoding="utf-8") as fh:
+        config = yaml.safe_load(fh)
+    parts = {}
+    for name, strict in (("model", True), ("vae", False), ("conditioner", True)):
+        parts[name] = load_module_low_memory(lambda n=name: instantiate_from_config(config[n]), ckpt, name + ".",
+                                             strict, dtype, device)
+        gc.collect()
+    return Hunyuan3DDiTFlowMatchingPipeline(
+        vae=parts["vae"], model=parts["model"], conditioner=parts["conditioner"],
+        scheduler=instantiate_from_config(config["scheduler"]),
+        image_processor=instantiate_from_config(config["image_processor"]),
+        device=device, dtype=dtype,
+        from_pretrained_kwargs=dict(model_path=SHAPE_REPO, subfolder=SHAPE_SUB, use_safetensors=True,
+                                    variant="fp16", dtype=dtype, device=device))
+
+
+def use_low_memory_vae_loader() -> None:
+    """FlashVDM loads the turbo ShapeVAE through ShapeVAE.from_single_file; same memory fix."""
+    import yaml
+    from hy3dgen.shapegen.models import ShapeVAE
+
+    if getattr(ShapeVAE, "_car_low_memory", False):
+        return
+    original = ShapeVAE.from_single_file.__func__
+
+    def from_single_file(cls, ckpt_path, config_path, device="cuda", dtype=None, use_safetensors=None, **kwargs):
+        import torch
+
+        dtype = torch.float16 if dtype is None else dtype
+        ckpt_path = ckpt_path.replace(".ckpt", ".safetensors") if use_safetensors else ckpt_path
+        if not ckpt_path.endswith(".safetensors"):
+            return original(cls, ckpt_path, config_path, device=device, dtype=dtype, use_safetensors=use_safetensors, **kwargs)
+        with open(config_path, encoding="utf-8") as fh:
+            params = yaml.safe_load(fh)["params"]
+        params.update(kwargs)
+        return load_module_low_memory(lambda: cls(**params), ckpt_path, "", False, dtype, device)
+
+    ShapeVAE.from_single_file = classmethod(from_single_file)
+    ShapeVAE._car_low_memory = True
+
+
+class OnDemandModel:
+    """Low-memory texturing: a texture model that is loaded when its step starts and freed when the
+    step ends, so the light-removal model and the six-view model are never in memory together."""
+
+    def __init__(self, label: str, gb: float, build, progress: Progress):
+        self.label, self.gb, self.build, self.progress = label, gb, build, progress
+
+    def __call__(self, *args, **kwargs):
+        import torch
+
+        need_memory(self.gb, self.label)
+        self.progress("load", {"message": f"Loading the {self.label}…"})
+        model = self.build()
+        print(f"[memory] {self.label} loaded: {memory_text()}", file=sys.stderr, flush=True)
+        self.progress("texture", {"message": "Painting the texture (this is the slow part)…"})
+        try:
+            return model(*args, **kwargs)
+        finally:
+            del model
+            gc.collect()
+            torch.cuda.empty_cache()
+
+
 class Engine:
     def __init__(self) -> None:
         add_source_to_path()
@@ -270,21 +396,21 @@ class Engine:
     # ------------------------------------------------------------ models
     def _load_shape(self, progress: Progress):
         import torch
-        from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
 
         cuda = torch.cuda.is_available()
         if self.shape is None:
+            need_memory(3.0, "loading the shape model")
             progress("load", {"message": "Loading the shape model…"})
             os.environ.setdefault("HY3DGEN_MODELS", models_dir())
-            pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
-                SHAPE_REPO, subfolder=SHAPE_SUB, use_safetensors=True,
-                device="cuda" if cuda else "cpu", dtype=torch.float16 if cuda else torch.float32)
+            use_low_memory_vae_loader()
+            pipe = load_shape_pipeline("cuda" if cuda else "cpu", torch.float16 if cuda else torch.float32)
             # FlashVDM: much faster surface extraction. Its decoder loads in half precision,
             # which the CPU cannot run, so on the CPU it is converted to full precision.
             pipe.enable_flashvdm(mc_algo="mc")
             if not cuda:
                 pipe.vae.to(dtype=torch.float32)
             self.shape = pipe
+            print(f"[memory] shape model loaded: {memory_text()}", file=sys.stderr, flush=True)
         elif cuda:
             self.shape.to("cuda")
         return self.shape
@@ -320,18 +446,45 @@ class Engine:
         cfg = Hunyuan3DTexGenConfig(os.path.join(base, TEX_SUBS[0]), os.path.join(base, PAINT_SUB), PAINT_SUB)
         cfg.texture_size = texture
         cfg.render_size = texture
-        offload = gpu_info()["vramGB"] < OFFLOAD_BELOW_GB
-        if offload:
-            # Build the models in system memory; the offload hooks move each part to the GPU
-            # only while it runs (loading them on the GPU first would need all of it at once).
-            cfg.device = "cpu"
         use_low_memory_unet_loader()
-        paint = Hunyuan3DPaintPipeline(cfg)
-        if offload:
-            paint.enable_model_cpu_offload(device="cuda")
+        if gpu_info()["vramGB"] >= OFFLOAD_BELOW_GB:
+            paint = Hunyuan3DPaintPipeline(cfg)  # Tencent's normal path: both models stay on the GPU
+        else:
+            paint = self._on_demand_paint(cfg, progress)
         self.paint = paint
         self.paint_size = texture
         return paint
+
+    @staticmethod
+    def _on_demand_paint(cfg, progress: Progress):
+        """Low-memory texturing (GPUs under 14 GB, PCs with 16 GB of RAM). The light-removal model
+        (about 2.2 GB) runs wholly on the GPU; the six-view model (about 4.7 GB) waits in system
+        memory and diffusers moves one part at a time to the GPU. Each is loaded for its step and
+        freed afterwards, so they are never in memory together."""
+        import copy
+
+        from hy3dgen.texgen.pipelines import Hunyuan3DPaintPipeline
+        from hy3dgen.texgen.utils.dehighlight_utils import Light_Shadow_Remover
+        from hy3dgen.texgen.utils.multiview_utils import Multiview_Diffusion_Net
+
+        def delight():
+            c = copy.copy(cfg)
+            c.device = "cuda"
+            return Light_Shadow_Remover(c)
+
+        def multiview():
+            c = copy.copy(cfg)
+            c.device = "cpu"
+            net = Multiview_Diffusion_Net(c)
+            net.pipeline.enable_model_cpu_offload(device="cuda")
+            return net
+
+        class OnDemandPaint(Hunyuan3DPaintPipeline):
+            def load_models(self):  # called by Hunyuan3DPaintPipeline.__init__
+                self.models["delight_model"] = OnDemandModel("light-removal model", 3.0, delight, progress)
+                self.models["multiview_model"] = OnDemandModel("six-view texture model", 6.0, multiview, progress)
+
+        return OnDemandPaint(cfg)
 
     # ---------------------------------------------------------- generate
     def generate(self, cutout_path: str, out_path: str, faces: int, texture: int, textured: bool,
@@ -360,7 +513,9 @@ class Engine:
             mesh = pipe(image=image, num_inference_steps=5, octree_resolution=octree, num_chunks=20000,
                         generator=torch.manual_seed(seed), output_type="trimesh")[0]
             times["shape"] = round(time.time() - t, 1)
+            del pipe  # the last reference besides self.shape, so _park_shape(free=True) really frees it
             self._park_shape(free=textured and gpu_info()["vramGB"] < OFFLOAD_BELOW_GB)
+            print(f"[memory] after the shape: {memory_text()}", file=sys.stderr, flush=True)
 
             progress("lowpoly", {"message": f"Reducing to about {faces:,} triangles…"})
             t = time.time()

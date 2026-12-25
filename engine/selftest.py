@@ -82,6 +82,38 @@ def test_mesh_tools() -> None:
     check(uv is not None and uv.min() >= 0 and uv.max() <= 1, f"UV unwrap (xatlas): {len(low.vertices)} vertices with UVs")
 
 
+def test_low_memory_parts() -> None:
+    import gc
+    import weakref
+
+    import hunyuan_engine as h
+
+    h.need_memory(0.1, "the self-test")  # must not raise on a working PC
+    try:
+        h.need_memory(10_000, "a huge model")
+        check(False, "memory check refuses when there is not enough free memory")
+    except h.EngineError as e:
+        check(e.code == "ram", f"memory check refuses with advice: {e}")
+
+    class Model:
+        def __call__(self, x):
+            return x * 2
+
+    refs = []
+
+    def build():
+        m = Model()
+        refs.append(weakref.ref(m))
+        return m
+
+    stages = []
+    od = h.OnDemandModel("test model", 0.1, build, lambda stage, extra: stages.append(stage))
+    out = od(21)
+    gc.collect()
+    check(out == 42 and refs[0]() is None and stages == ["load", "texture"],
+          "on-demand texture model: loaded for its step, freed afterwards")
+
+
 def make_test_photo(path: str) -> None:
     from PIL import Image, ImageDraw
 
@@ -165,6 +197,7 @@ def main() -> int:
         guarded(test_imports)
         guarded(test_rasterizer)
         guarded(test_mesh_tools)
+        guarded(test_low_memory_parts)
         if "--offline" not in args:
             guarded(test_cutout, tmp)
         guarded(test_server)

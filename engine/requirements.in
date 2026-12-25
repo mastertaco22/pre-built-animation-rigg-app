@@ -11,6 +11,7 @@ omegaconf
 trimesh
 pymeshlab
 pygltflib
+psutil
 xatlas
 opencv-python-headless
 rembg==2.0.65
