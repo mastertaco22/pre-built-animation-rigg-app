@@ -93,7 +93,7 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    model and bakes them into a 2048 × 2048 (or 1024) texture.
 
 **What you need:** Windows 10/11, an NVIDIA graphics card with at least 6 GB of memory and driver 560 or
-newer, 16 GB of system memory or more, about 21 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
+newer, 16 GB of system memory or more, about 25 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
 (e.g. an 8 GB RTX 4060 laptop) the app uses a low-memory mode: the texture models wait in system memory
 and move to the GPU one at a time, so texturing takes a few minutes instead of under one. Those models then sit in system memory, so with 16 GB
 close big programs (browsers, games) while texturing; the engine drops the shape model before texturing to
@@ -106,7 +106,9 @@ make room. A
 2. **Install**: downloads uv (Astral's Python manager), Python 3.11, PyTorch 2.7.1 with CUDA 12.6, the
    locked Python packages (`engine/requirements.lock.txt`) and Hunyuan3D-2's code at a pinned commit, and
    installs the CUDA rasterizer that GitHub Actions compiled for this app (about 6 GB);
-3. **Download the models** from Hugging Face (about 14.5 GB).
+3. **Download the models** from Hugging Face (about 17.5 GB). Only the files the pipelines read are
+   fetched. (The paint model's UNet is loaded memory-mapped and converted to half precision while
+   loading, so it needs about half the memory of Tencent's loader; the weights are the same.)
 
 Everything goes to `%LOCALAPPDATA%\CreatureAutoRigger\engine` (Python, packages, models and
 `engine.log`). Nothing is installed system-wide and nothing else on the PC is changed; *Open folder*

@@ -41,8 +41,11 @@ PAINT_SUB = TEX_SUBS[1]
 DOWNLOADS = [
     (SHAPE_REPO, [f"{SHAPE_SUB}/config.yaml", f"{SHAPE_SUB}/model.fp16.safetensors",
                   f"{SHAPE_VAE_SUB}/config.yaml", f"{SHAPE_VAE_SUB}/model.fp16.safetensors"], []),
-    (TEX_REPO, [f"{TEX_SUBS[0]}/*", f"{PAINT_SUB}/*"], [f"{PAINT_SUB}/unet/diffusion_pytorch_model.bin"]),
+    # Tencent's paint UNet loader reads unet/diffusion_pytorch_model.bin. The .safetensors next to it
+    # holds different weights (checked tensor by tensor), so it is the one left out.
+    (TEX_REPO, [f"{TEX_SUBS[0]}/*", f"{PAINT_SUB}/*"], [f"{PAINT_SUB}/unet/diffusion_pytorch_model.safetensors"]),
 ]
+PAINT_UNET_FILE = "diffusion_pytorch_model.bin"
 
 # Below this much graphics memory the texture models are offloaded to system memory.
 OFFLOAD_BELOW_GB = 14.0
@@ -87,7 +90,7 @@ def models_present() -> bool:
         os.path.join(base, SHAPE_REPO, SHAPE_SUB, "model.fp16.safetensors"),
         os.path.join(base, SHAPE_REPO, SHAPE_VAE_SUB, "model.fp16.safetensors"),
         os.path.join(base, TEX_REPO, TEX_SUBS[0], "unet", "diffusion_pytorch_model.safetensors"),
-        os.path.join(base, TEX_REPO, PAINT_SUB, "unet", "diffusion_pytorch_model.safetensors"),
+        os.path.join(base, TEX_REPO, PAINT_SUB, "unet", PAINT_UNET_FILE),
     ]
     return all(os.path.isfile(p) for p in need)
 
@@ -112,7 +115,7 @@ def download_size_mb() -> Optional[int]:
 
 
 def download_models(progress: Progress) -> None:
-    """Downloads the model files into HY3DGEN_MODELS/<repo>/<subfolder> (about 15 GB, once)."""
+    """Downloads the model files into HY3DGEN_MODELS/<repo>/<subfolder> (about 17.5 GB, once)."""
     from huggingface_hub import snapshot_download
 
     base = models_dir()
@@ -158,6 +161,55 @@ def smooth_normals(mesh):
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
     mesh.vertex_normals = n
     return mesh
+
+
+def load_paint_unet(unet_dir: str, dtype):
+    """Tencent's UNet2p5DConditionModel.from_pretrained, with less memory: the model is built without
+    memory (meta tensors), the 7.3 GB fp32 checkpoint is memory-mapped instead of read whole, and each
+    tensor is converted to the pipeline's dtype on the way in. The result is the same as theirs
+    (load fp32, then .to(dtype)); the peak memory is about half, which matters on a 16 GB PC."""
+    import torch
+    from diffusers import UNet2DConditionModel
+    from hy3dgen.texgen.hunyuanpaint.unet.modules import UNet2p5DConditionModel
+
+    with open(os.path.join(unet_dir, "config.json"), encoding="utf-8") as fh:
+        config = json.load(fh)
+    with torch.device("meta"):
+        unet = UNet2p5DConditionModel(UNet2DConditionModel(**config))
+    state = torch.load(os.path.join(unet_dir, PAINT_UNET_FILE), map_location="cpu", weights_only=True, mmap=True)
+    state = {k: v.to(dtype) for k, v in state.items()}
+    unet.load_state_dict(state, strict=True, assign=True)
+    left = [n for n, t in list(unet.named_parameters()) + list(unet.named_buffers()) if t.is_meta]
+    if left:
+        raise EngineError("internal", f"Paint UNet: {len(left)} tensors were not loaded (e.g. {left[0]}).")
+    return unet
+
+
+def use_low_memory_unet_loader() -> None:
+    """Makes Hunyuan3D's multiview model get its UNet from load_paint_unet instead of the original
+    loader. Tencent's files are not changed."""
+    import torch
+    from hy3dgen.texgen.utils import multiview_utils
+
+    real = multiview_utils.DiffusionPipeline
+    if getattr(real, "_car_low_memory", False):
+        return
+
+    class LowMemoryDiffusionPipeline:
+        _car_low_memory = True
+
+        @staticmethod
+        def from_pretrained(path, **kwargs):
+            if "unet" in kwargs:
+                return real.from_pretrained(path, **kwargs)
+            unet = load_paint_unet(os.path.join(path, "unet"), kwargs.get("torch_dtype", torch.float32))
+            # unet=None makes diffusers skip that component (its type check cannot handle this custom
+            # class); the pipeline's constructor only registers it, so it is registered afterwards.
+            pipe = real.from_pretrained(path, unet=None, **kwargs)
+            pipe.register_modules(unet=unet)
+            return pipe
+
+    multiview_utils.DiffusionPipeline = LowMemoryDiffusionPipeline
 
 
 class Engine:
@@ -273,6 +325,7 @@ class Engine:
             # Build the models in system memory; the offload hooks move each part to the GPU
             # only while it runs (loading them on the GPU first would need all of it at once).
             cfg.device = "cpu"
+        use_low_memory_unet_loader()
         paint = Hunyuan3DPaintPipeline(cfg)
         if offload:
             paint.enable_model_cpu_offload(device="cuda")

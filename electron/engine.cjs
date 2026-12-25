@@ -6,7 +6,7 @@
 //
 // Install steps (each one is skipped when already done, so an interrupted install resumes):
 //   uv (Astral's Python manager) -> Python 3.11 -> venv -> torch (CUDA 12.6) -> locked packages
-//   -> Hunyuan3D-2 source at the pinned commit -> prebuilt native parts (CI) -> models (~15 GB).
+//   -> Hunyuan3D-2 source at the pinned commit -> prebuilt native parts (CI) -> models (~17.5 GB).
 const { app, BrowserWindow, dialog, shell } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')

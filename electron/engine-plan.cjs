@@ -93,7 +93,7 @@ function modelFiles (paths, versions) {
     path.join(paths.models, s.repo, s.subfolder, 'model.fp16.safetensors'),
     path.join(paths.models, s.repo, 'hunyuan3d-vae-v2-mini-turbo', 'model.fp16.safetensors'),
     path.join(paths.models, t.repo, t.subfolders[0], 'unet', 'diffusion_pytorch_model.safetensors'),
-    path.join(paths.models, t.repo, t.subfolders[1], 'unet', 'diffusion_pytorch_model.safetensors')
+    path.join(paths.models, t.repo, t.subfolders[1], 'unet', 'diffusion_pytorch_model.bin')
   ]
 }
 
@@ -114,6 +114,6 @@ function engineEnv (paths, versions, base = process.env) {
 }
 
 /** Approximate sizes for the setup screen (GB). */
-const SIZES = { packages: 6, models: 15 }
+const SIZES = { packages: 6, models: 18 }
 
 module.exports = { parseNvidiaSmi, assessGpu, enginePaths, hy3dSourceDir, uvDownload, sourceDownload, modelFiles, engineEnv, SIZES, MIN_VRAM_GB, MIN_DRIVER }

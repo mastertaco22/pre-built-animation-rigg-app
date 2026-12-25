@@ -5,7 +5,7 @@ Protocol: the app writes one JSON command per line to stdin; this process answer
 object per line on stdout. Everything libraries print goes to stderr (the app keeps it as a log).
 
   {"id": 1, "cmd": "info"}
-  {"id": 2, "cmd": "download"}                               (models, about 15 GB, once)
+  {"id": 2, "cmd": "download"}                               (models, about 17.5 GB, once)
   {"id": 3, "cmd": "cutout", "image": "C:/.../photo.jpg", "out": "C:/.../cutout.png",
    "keepBackground": false}
   {"id": 4, "cmd": "generate", "image": "C:/.../cutout.png", "out": "C:/.../model.glb",
