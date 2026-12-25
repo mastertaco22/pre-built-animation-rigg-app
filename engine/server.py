@@ -55,13 +55,13 @@ class DownloadWatcher:
         self.total_mb = total_mb
         self.stop = threading.Event()
         self.root = os.environ.get("HY3DGEN_MODELS") or os.path.join(os.path.expanduser("~"), ".cache", "hy3dgen")
-        self.start_bytes = _dir_bytes(self.root) if os.path.isdir(self.root) else 0
 
     def run(self) -> None:
         last = -1
         while not self.stop.wait(1.0):
             now = _dir_bytes(self.root) if os.path.isdir(self.root) else 0
-            mb = max(0, now - self.start_bytes) // (1024 * 1024)
+            # Everything in the models folder counts, so a resumed download continues the bar.
+            mb = now // (1024 * 1024)
             if mb != last and mb > 0:
                 last = mb
                 send({"id": self.cmd_id, "event": "progress", "stage": "download", "downloadedMB": int(mb),

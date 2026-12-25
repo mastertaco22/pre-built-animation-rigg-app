@@ -98,3 +98,29 @@ The app is bundled with these libraries. Their full license texts are in
 Development-only tools (not shipped in the app): Vite, Vitest, TypeScript (Apache-2.0),
 @vitejs/plugin-react, jsdom, electron-builder (MIT), and the Khronos `gltf-validator` (Apache-2.0).
 The optional checks use Godot (MIT) and Blender (GPL); neither is bundled.
+
+## Create from photo (optional engine, downloaded at setup, not shipped in the app)
+
+When the user installs the photo-to-3D engine, the app downloads the following from their original
+sources into `%LOCALAPPDATA%\CreatureAutoRigger\engine`. They are not part of the app's installer.
+
+| Component | Source | License |
+|---|---|---|
+| Hunyuan3D 2.0 code (`hy3dgen`) and models (Hunyuan3D-DiT-v2-mini-Turbo, ShapeVAE mini-Turbo, Hunyuan3D-Delight-v2-0, Hunyuan3D-Paint-v2-0-Turbo) | github.com/Tencent-Hunyuan/Hunyuan3D-2, huggingface.co/tencent | Tencent Hunyuan 3D 2.0 Community License Agreement. Not licensed for use in the European Union, the United Kingdom and South Korea. |
+| uv | github.com/astral-sh/uv | MIT or Apache-2.0 |
+| CPython 3.11 (python-build-standalone) | via uv | PSF License |
+| PyTorch, torchvision | download.pytorch.org | BSD-3-Clause (the CUDA build includes NVIDIA CUDA runtime libraries under the NVIDIA CUDA EULA) |
+| diffusers, transformers, accelerate, huggingface_hub, safetensors | PyPI | Apache-2.0 |
+| rembg | PyPI | MIT (its U²-Net model: Apache-2.0) |
+| trimesh, xatlas (python bindings; xatlas itself MIT), pygltflib, einops, omegaconf, numpy, opencv-python-headless, onnxruntime, pybind11, tqdm | PyPI | MIT / BSD / Apache-2.0 |
+| pymeshlab | PyPI | GPL-3.0 |
+
+`engine/requirements.lock.txt` lists every package and version.
+
+### Shipped in the app installer
+
+`resources/engine/native/` holds two files compiled by this project's CI from Hunyuan3D-2's source
+(pinned commit in `engine/versions.json`): the `custom_rasterizer` wheel and the `mesh_processor`
+module. They are Tencent's code, under the Tencent Hunyuan 3D 2.0 Community License, and are only used
+after the user accepts that license in the app. The engine's own scripts (`engine/*.py`) are part of
+this project.

@@ -118,15 +118,26 @@ def download_models(progress: Progress) -> None:
     base = models_dir()
     for repo, allow, ignore in DOWNLOADS:
         progress("download", {"message": f"Downloading {repo}…"})
-        try:
-            snapshot_download(repo_id=repo, allow_patterns=allow, ignore_patterns=ignore or None,
-                              local_dir=os.path.join(base, repo))
-        except Exception as e:  # noqa: BLE001 - becomes advice
-            name = type(e).__name__
-            if "Connection" in name or "Offline" in name or "LocalEntryNotFound" in name or "Timeout" in name:
-                raise EngineError("offline", "Could not reach Hugging Face to download the models. "
-                                             "Check the internet connection (needed once).") from e
-            raise EngineError("download", f"Downloading {repo} failed: {e}") from e
+        # Large files over home internet: retry, resuming the partial files (huggingface_hub does that).
+        for attempt in range(1, 6):
+            try:
+                snapshot_download(repo_id=repo, allow_patterns=allow, ignore_patterns=ignore or None,
+                                  local_dir=os.path.join(base, repo))
+                break
+            except Exception as e:  # noqa: BLE001 - becomes advice
+                import traceback
+
+                traceback.print_exc()
+                name = type(e).__name__
+                network = any(k in name for k in ("Connection", "Offline", "LocalEntryNotFound", "Timeout", "ChunkedEncoding", "Protocol"))
+                if not network:
+                    raise EngineError("download", f"Downloading {repo} failed: {name}: {e}") from e
+                if attempt == 5:
+                    raise EngineError("offline", "Could not reach Hugging Face to download the models "
+                                                 f"({name}). Check the internet connection and press Download again: "
+                                                 "it continues where it stopped.") from e
+                progress("download", {"message": f"Connection problem ({name}); retrying ({attempt}/4)…"})
+                time.sleep(5 * attempt)
 
 
 class Engine:
@@ -196,9 +207,11 @@ class Engine:
             pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
                 SHAPE_REPO, subfolder=SHAPE_SUB, use_safetensors=True,
                 device="cuda" if cuda else "cpu", dtype=torch.float16 if cuda else torch.float32)
-            if cuda:
-                # FlashVDM: much faster surface extraction (its decoder runs in half precision).
-                pipe.enable_flashvdm(mc_algo="mc")
+            # FlashVDM: much faster surface extraction. Its decoder loads in half precision,
+            # which the CPU cannot run, so on the CPU it is converted to full precision.
+            pipe.enable_flashvdm(mc_algo="mc")
+            if not cuda:
+                pipe.vae.to(dtype=torch.float32)
             self.shape = pipe
         elif cuda:
             self.shape.to("cuda")

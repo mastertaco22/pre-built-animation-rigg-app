@@ -84,14 +84,18 @@ async function download (url, dest, label) {
   const total = Number(res.headers.get('content-length') ?? 0)
   let done = 0
   let last = 0
-  const body = Readable.fromWeb(res.body)
-  body.on('data', c => {
-    done += c.length
-    const now = Date.now()
-    if (now - last > 400) { last = now; progress({ phase: 'install', step: label, downloadedMB: Math.round(done / 1048576), totalMB: total ? Math.round(total / 1048576) : null }) }
-  })
+  // Count bytes inside the pipeline (a separate 'data' listener would start the flow early and drop data).
+  async function * counted (source) {
+    for await (const chunk of source) {
+      done += chunk.length
+      const now = Date.now()
+      if (now - last > 400) { last = now; progress({ phase: 'install', step: label, downloadedMB: Math.round(done / 1048576), totalMB: total ? Math.round(total / 1048576) : null }) }
+      yield chunk
+    }
+  }
   await fsp.mkdir(path.dirname(dest), { recursive: true })
-  await pipeline(body, fs.createWriteStream(dest + '.part'))
+  await pipeline(Readable.fromWeb(res.body), counted, fs.createWriteStream(dest + '.part'))
+  if (total > 0 && done !== total) throw new EngineError('offline', `Download of ${label} was incomplete (${done} of ${total} bytes).`)
   await fsp.rename(dest + '.part', dest)
 }
 

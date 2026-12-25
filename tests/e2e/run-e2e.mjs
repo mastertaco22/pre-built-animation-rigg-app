@@ -148,6 +148,13 @@ try {
   await page.locator('[data-testid=char-item]').nth(3).click()
   check(await page.inputValue('[data-testid=body-type]') === 'quadruped', 'meshopt-compressed fox opens and is detected as Quadruped')
 
+  // 11. Create from photo: in a browser it explains that it needs the desktop app; the rigger is kept.
+  await page.click('[data-testid=mode-create]')
+  await page.waitForSelector('[data-testid=create-mode]')
+  check((await page.textContent('[data-testid=create-mode]'))?.includes('only in the Windows desktop app'), 'Create from photo explains it needs the desktop app')
+  await page.click('[data-testid=mode-rig]')
+  check(await page.locator('[data-testid=char-item]').count() === 4, 'switching back keeps the four characters')
+
   check(errors.length === 0, `no console errors${errors.length > 0 ? ': ' + errors.slice(0, 5).join(' | ') : ''}`)
   await browser.close()
 } catch (e) {

@@ -113,6 +113,8 @@ function createWindow () {
 
 // Chromium's background component updater is the only thing that would go online; turn it off.
 app.commandLine.appendSwitch('disable-component-update')
+// Tests start the app with a throwaway profile.
+if (process.env.CAR_USER_DATA_DIR) app.setPath('userData', process.env.CAR_USER_DATA_DIR)
 
 const single = app.requestSingleInstanceLock()
 if (!single) {

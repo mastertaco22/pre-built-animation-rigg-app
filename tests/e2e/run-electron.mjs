@@ -21,7 +21,10 @@ let failures = 0
 function check (ok, msg) { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) failures++ }
 
 const out = mkdtempSync(join(tmpdir(), 'autorigger-'))
+// A fresh profile (so the license notice shows) and, unless a real engine is given, an empty engine folder.
 const args = [root]
+process.env.CAR_USER_DATA_DIR = join(out, 'profile')
+if (process.env.CAR_E2E_ENGINE !== '1') process.env.CAR_ENGINE_DIR = join(out, 'engine')
 if (process.platform === 'linux') {
   // CI / containers without a GPU: use Chromium's software WebGL.
   args.unshift('--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader')
@@ -60,6 +63,35 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('[data-testid=toast-success]').length >= 1 && document.body.textContent.includes('Saved 2 file(s)'), null, { timeout: 30000 })
   const files = readdirSync(out).sort()
   check(files.includes('fox.glb') && files.includes('bird.glb'), `Save all wrote: ${files.join(', ')}`)
+  // Create from photo: the setup screen checks the GPU and the engine through the desktop bridge.
+  await page.click('[data-testid=mode-create]')
+  if (process.env.CAR_E2E_ENGINE === '1') {
+    // A real installed engine with downloaded models (CAR_ENGINE_DIR): photo -> cut-out -> shape -> rigger.
+    await page.waitForSelector('[data-testid=create-work]', { timeout: 60000 })
+    await page.setInputFiles('[data-testid=photo-input]', process.env.CAR_E2E_PHOTO)
+    await page.waitForSelector('[data-testid=cutout-img]', { timeout: 300000 })
+    check(true, 'photo cut out by the engine')
+    const gpu = await page.evaluate(async () => (await window.desktop.engine.status()).value.gpu.ok)
+    if (!gpu) await page.uncheck('text=Paint texture')
+    await page.click('[data-testid=generate]')
+    await page.waitForSelector('[data-testid=create-result]', { timeout: 3600000 })
+    const res = await page.textContent('[data-testid=create-result]')
+    check(/Triangles\s*3,[0-9]{3}/.test(res ?? ''), `model created: ${res?.slice(0, 120)}`)
+    await page.click('[data-testid=rig-result]')
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid=char-item][data-status=rigged]').length >= 3, null, { timeout: 300000 })
+    check(true, `created model rigged as ${await page.inputValue('[data-testid=body-type]')}`)
+  } else {
+    await page.waitForSelector('[data-testid=create-setup]', { timeout: 60000 })
+    const gpuLine = await page.textContent('[data-testid=gpu-line]')
+    check((gpuLine ?? '').length > 10, `setup shows the GPU check: ${gpuLine}`)
+    check(await page.isDisabled('[data-testid=license-accept]'), 'license must be ticked before continuing')
+    await page.check('[data-testid=license-check]')
+    await page.click('[data-testid=license-accept]')
+    await page.waitForSelector('[data-testid=install-engine]')
+    check(true, 'license accepted, install step shown')
+    await page.click('[data-testid=mode-rig]')
+  }
+
   check(errors.length === 0, `no console errors${errors.length > 0 ? ': ' + errors.slice(0, 5).join(' | ') : ''}`)
 } catch (e) {
   console.error(e)

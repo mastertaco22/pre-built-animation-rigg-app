@@ -12,6 +12,9 @@ A small desktop app that rigs 3D characters for you. Open a model and it:
 There are no animations, just the rig. Everything runs on your own computer: no account, no uploads, no
 internet needed.
 
+It can also **make a model from one photo** (optional, Windows with an NVIDIA graphics card): see
+[Create from photo](#create-from-photo).
+
 ![Creature Auto Rigger with a rigged kaiju](docs/screenshot.png)
 
 ---
@@ -76,6 +79,58 @@ Models made in centimeters (common for FBX) are converted to meters.
 | Spider | eight legs | spider |
 | Fish | spine, tail, fins | shark |
 | Blob | a few body bones | slime |
+
+## Create from photo
+
+The **Create from photo** tab turns one picture into a textured, low-poly 3D model, which you can then
+rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your own graphics card:
+
+1. the background is removed from the photo (rembg);
+2. **Hunyuan3D-DiT-v2-mini-Turbo** builds the shape (with FlashVDM for fast surface extraction);
+3. loose bits are removed and the mesh is reduced to the triangle count you chose (*Low poly* = 3,400,
+   about what Meshy's low-poly models have);
+4. **Hunyuan3D-Paint-v2-0-Turbo** unwraps UVs, removes lighting from the photo, paints six views of the
+   model and bakes them into a 2048 × 2048 (or 1024) texture.
+
+**What you need:** Windows 10/11, an NVIDIA graphics card with at least 6 GB of memory and driver 560 or
+newer, about 21 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
+(e.g. an 8 GB RTX 4060 laptop) the app uses a low-memory mode: the texture models wait in system memory
+and move to the GPU one at a time, so texturing takes a few minutes instead of under one. A
+1024 texture or turning off *Paint texture* uses less memory still.
+
+**Setup** (inside the app, once):
+
+1. accept the license notice (below);
+2. **Install**: downloads uv (Astral's Python manager), Python 3.11, PyTorch 2.7.1 with CUDA 12.6, the
+   locked Python packages (`engine/requirements.lock.txt`) and Hunyuan3D-2's code at a pinned commit, and
+   installs the CUDA rasterizer that GitHub Actions compiled for this app (about 6 GB);
+3. **Download the models** from Hugging Face (about 14.5 GB).
+
+Everything goes to `%LOCALAPPDATA%\CreatureAutoRigger\engine` (Python, packages, models and
+`engine.log`). Nothing is installed system-wide and nothing else on the PC is changed; *Open folder*
+shows it, and deleting the folder removes it all. After setup it works offline. Photos and models never
+leave your PC.
+
+**Tips for good results:** one subject, seen whole, from the front or at a slight angle, sharp and evenly
+lit; a plain background helps the cut-out. If the result has a defect, try another *Variation* number.
+
+**Honest limits:**
+
+* The texture is painted from what the photo shows plus generated views of the rest; the back and
+  underside are invented and can be blurrier or different from what you expect.
+* Thin parts (fingers, straps, antennae) can merge or break.
+* Hunyuan3D 2.0 is a step behind the newest commercial generators (and behind Hunyuan3D 2.1/3.0,
+  which need 16–24 GB or more of graphics memory, or run only in Tencent's cloud). Expect results close to,
+  but not always as clean as, Meshy's.
+* The app's CI has no NVIDIA GPU: it checks the installer and the CPU parts on Windows on every
+  build, but the GPU generation itself was tested on the developer side only on CPU.
+
+**License.** Hunyuan3D 2.0 is made by Tencent and licensed under the
+[Tencent Hunyuan 3D 2.0 Community License](https://github.com/Tencent-Hunyuan/Hunyuan3D-2/blob/main/LICENSE).
+It **does not apply in the European Union, the United Kingdom or South Korea**, and services with more
+than 1 million monthly active users need a license from Tencent. The app does not ship the models or
+Tencent's code: they are downloaded from Tencent's own repositories when you install, and you accept the
+license yourself in the app.
 
 ## How the detection works (and its limits)
 

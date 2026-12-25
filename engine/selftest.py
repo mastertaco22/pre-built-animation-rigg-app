@@ -152,16 +152,25 @@ def main() -> int:
     def opt(name, default):
         return type(default)(args[args.index(name) + 1]) if name in args else default
 
+    def guarded(fn, *a):
+        try:
+            fn(*a)
+        except Exception as e:  # noqa: BLE001 - a crash is a failed check; the others still run
+            import traceback
+
+            traceback.print_exc()
+            check(False, f"{fn.__name__}: {type(e).__name__}: {e}")
+
     with tempfile.TemporaryDirectory() as tmp:
-        test_imports()
-        test_rasterizer()
-        test_mesh_tools()
+        guarded(test_imports)
+        guarded(test_rasterizer)
+        guarded(test_mesh_tools)
         if "--offline" not in args:
-            test_cutout(tmp)
-        test_server()
+            guarded(test_cutout, tmp)
+        guarded(test_server)
         if "--generate" in args:
             i = args.index("--generate")
-            test_generate(args[i + 1], args[i + 2], tmp, "--shape-only" not in args, opt("--faces", 3400), opt("--texture", 2048))
+            guarded(test_generate, args[i + 1], args[i + 2], tmp, "--shape-only" not in args, opt("--faces", 3400), opt("--texture", 2048))
     print("Selftest: " + ("all checks passed." if failures == 0 else f"{failures} check(s) failed."), flush=True)
     return 0 if failures == 0 else 1
 
