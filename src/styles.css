@@ -179,3 +179,52 @@ h2, h3 { margin: 0; }
 .toast.error { border-color: rgba(248, 113, 113, 0.7); }
 .toast.warning { border-color: rgba(250, 204, 21, 0.6); }
 .toast .link { align-self: flex-start; font-size: 12px; }
+
+/* ---------- mode tabs ---------- */
+.mode-tabs { display: flex; gap: 2px; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 2px; }
+.mode-tabs button { background: transparent; border: 0; padding: 6px 14px; border-radius: 6px; cursor: pointer; color: var(--text-dim); }
+.mode-tabs button.on { background: var(--panel-3); color: var(--text); font-weight: 600; }
+.mode-tabs button:hover:not(.on) { color: var(--text); }
+
+/* ---------- create from photo ---------- */
+.create { flex: 1; min-height: 0; overflow-y: auto; padding: 18px; }
+.create a { color: var(--purple-2); }
+.create h2 { font-size: 14px; margin-bottom: 4px; }
+.create p { margin: 0; line-height: 1.5; }
+.create-card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.create-card.narrow { max-width: 640px; margin: 20px auto; }
+.create-work { display: grid; grid-template-columns: minmax(300px, 1.3fr) minmax(240px, 0.8fr) minmax(240px, 0.9fr); gap: 14px; align-items: start; }
+.gpu-line { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--border-2); }
+.gpu-line span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-dim); }
+.gpu-line.ok { border-color: #2f6b55; background: #14261f; }
+.gpu-line.bad { border-color: #7a3434; background: #2a1515; }
+.warn { color: var(--yellow); }
+.setup-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
+.setup-steps li { color: var(--text-dim); }
+.setup-steps li.now { color: var(--text); }
+.setup-steps li.done strong::after { content: ' ✓'; color: var(--green); }
+.setup-body { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin-top: 8px; }
+.photo-drop { border: 2px dashed var(--border-2); border-radius: var(--radius); min-height: 240px; display: flex; align-items: center; justify-content: center; text-align: center; cursor: pointer; color: var(--text-dim); padding: 10px; }
+.photo-drop:hover { border-color: var(--purple); }
+.photo-drop em { color: var(--text-faint); font-style: normal; font-size: 12px; }
+.photo-drop.has { border-style: solid; }
+.photo-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
+.photo-pair figure { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.photo-pair img, .photo-pair .ph { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; display: flex; align-items: center; justify-content: center; }
+.photo-pair figcaption { font-size: 11px; color: var(--text-faint); }
+.checker img, .checker .ph { background: repeating-conic-gradient(#2a2538 0% 25%, #1e1a29 0% 50%) 0 0 / 16px 16px; }
+.input { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.progress { display: flex; flex-direction: column; gap: 6px; }
+.progress .bar { height: 6px; border-radius: 3px; background: var(--panel-3); overflow: hidden; }
+.progress .bar > div { height: 100%; background: var(--grad); transition: width 0.4s; }
+.progress .bar.busy > div { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+.progress-text { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--text-dim); }
+.progress-text em { font-style: normal; color: var(--text-faint); }
+.create-error { border: 1px solid #7a3434; background: #2a1515; border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.create-error pre { margin: 0; max-height: 160px; overflow: auto; font-size: 11px; color: var(--text-dim); white-space: pre-wrap; }
+.result { display: flex; flex-direction: column; gap: 10px; }
+.stats { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+.stats dt { color: var(--text-dim); }
+.stats dd { margin: 0; }
+.stats em { color: var(--text-faint); font-style: normal; }

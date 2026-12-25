@@ -1,0 +1,254 @@
+import { useEffect, useRef, useState, type ReactElement } from 'react'
+import {
+  acceptLicense, cancel, choosePhoto, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, generate,
+  installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setOptions, useCreate
+} from '../state/create'
+
+const LICENSE_URL = 'https://github.com/Tencent-Hunyuan/Hunyuan3D-2/blob/main/LICENSE'
+
+/** "Create from photo": one photo in, a textured low-poly model out (Tencent Hunyuan3D 2.0, run locally). */
+export function CreateFromPhoto () {
+  return (
+    <div className="create" data-testid="create-mode">
+      {engine === null ? <BrowserOnly /> : <CreateDesktop />}
+    </div>
+  )
+}
+
+function BrowserOnly () {
+  return (
+    <div className="create-card narrow">
+      <h2>Create from photo</h2>
+      <p>This mode runs Tencent's Hunyuan3D 2.0 on your own graphics card, so it is only in the Windows desktop app.</p>
+      <p className="hint">Download it from the release page, then open Create from photo there.</p>
+    </div>
+  )
+}
+
+function CreateDesktop () {
+  const status = useCreate(s => s.status)
+  const busy = useCreate(s => s.busy)
+  const licenseAccepted = useCreate(s => s.licenseAccepted)
+  useEffect(() => { if (status === null && busy === null) void refreshStatus() }, [status, busy])
+
+  if (status === null) return <div className="create-card narrow"><Progress /><ErrorBox /></div>
+  if (!licenseAccepted || !status.installed || !status.modelsPresent) return <Setup />
+  return <Workbench />
+}
+
+// ---------------------------------------------------------------------------------------- setup
+function Setup () {
+  const status = useCreate(s => s.status)!
+  const busy = useCreate(s => s.busy)
+  const licenseAccepted = useCreate(s => s.licenseAccepted)
+  const [agree, setAgree] = useState(false)
+  const needGB = (status.installed ? 0 : status.sizesGB.packages) + status.sizesGB.models
+  const lowDisk = status.freeGB !== null && status.freeGB < needGB + 2
+  const step = !licenseAccepted ? 0 : !status.installed ? 1 : 2
+
+  return (
+    <div className="create-card narrow" data-testid="create-setup">
+      <h2>Create from photo — setup</h2>
+      <p>
+        Turns one photo into a textured low-poly 3D model on your own PC, with <strong>Tencent Hunyuan3D 2.0</strong>
+        {' '}(shape: 2mini-Turbo, texture: Paint-Turbo). Nothing is uploaded. Setup downloads about {needGB} GB once.
+      </p>
+
+      <div className={`gpu-line ${status.gpu.ok ? 'ok' : 'bad'}`} data-testid="gpu-line">
+        <span>{status.gpu.ok ? 'Graphics card' : 'Not supported'}</span>
+        <strong>{status.gpu.reason}</strong>
+      </div>
+      {!status.nativeAvailable && <p className="warn">This copy of the app has no prebuilt engine parts. Use the Windows installer from the release page.</p>}
+      {lowDisk && <p className="warn">Only {status.freeGB} GB free where the engine goes ({status.engineDir}); it needs about {needGB} GB.</p>}
+
+      <ol className="setup-steps">
+        <li className={step > 0 ? 'done' : step === 0 ? 'now' : ''}>
+          <strong>License</strong>
+          {step === 0
+            ? (
+              <div className="setup-body">
+                <p className="hint">
+                  Hunyuan3D 2.0 is made by Tencent and licensed under the{' '}
+                  <a href={LICENSE_URL} target="_blank" rel="noreferrer">Tencent Hunyuan 3D 2.0 Community License</a>.
+                  It does <strong>not</strong> apply in the European Union, the United Kingdom or South Korea, and products with
+                  over 1 million monthly users need a separate license from Tencent. You are responsible for following it.
+                </p>
+                <label className="check">
+                  <input type="checkbox" checked={agree} onChange={e => setAgree(e.target.checked)} data-testid="license-check" />
+                  I have read the license and I am allowed to use it
+                </label>
+                <button className="btn primary" disabled={!agree} onClick={acceptLicense} data-testid="license-accept">Continue</button>
+              </div>
+              )
+            : <span className="hint"> accepted</span>}
+        </li>
+        <li className={step > 1 ? 'done' : step === 1 ? 'now' : ''}>
+          <strong>Install the engine</strong> <span className="hint">Python, PyTorch with CUDA, Hunyuan3D code (~{status.sizesGB.packages} GB)</span>
+          {step === 1 && (
+            <div className="setup-body">
+              <button className="btn primary" disabled={busy !== null || !status.gpu.ok || !status.nativeAvailable} onClick={() => { void installEngine() }} data-testid="install-engine">
+                {busy === 'install' ? 'Installing…' : 'Install'}
+              </button>
+            </div>
+          )}
+        </li>
+        <li className={step === 2 ? 'now' : ''}>
+          <strong>Download the models</strong> <span className="hint">from Hugging Face (~{status.sizesGB.models} GB)</span>
+          {step === 2 && (
+            <div className="setup-body">
+              <button className="btn primary" disabled={busy !== null} onClick={() => { void downloadModels() }} data-testid="download-models">
+                {busy === 'models' ? 'Downloading…' : 'Download'}
+              </button>
+            </div>
+          )}
+        </li>
+      </ol>
+      <Progress />
+      <ErrorBox />
+      <p className="hint">Installed to {status.engineDir}. <a href="#" onClick={e => { e.preventDefault(); void engine?.openFolder() }}>Open folder</a></p>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------------------------ workbench
+function Workbench () {
+  const s = useCreate()
+  const input = useRef<HTMLInputElement>(null)
+  const working = s.busy !== null
+
+  return (
+    <div className="create-work" data-testid="create-work">
+      <div className="create-card">
+        <h2>1. Photo</h2>
+        <div
+          className={`photo-drop ${s.photoUrl !== null ? 'has' : ''}`}
+          onClick={() => { if (!working) input.current?.click() }}
+          onDragOver={e => { e.preventDefault(); e.stopPropagation() }}
+          onDrop={e => {
+            e.preventDefault(); e.stopPropagation()
+            const f = e.dataTransfer.files[0]
+            if (f !== undefined && !working) void choosePhoto(f)
+          }}
+          data-testid="photo-drop"
+        >
+          {s.photoUrl === null
+            ? <span>Drop a photo here or click to choose<br /><em>One subject, whole body in view, plain background works best</em></span>
+            : (
+              <div className="photo-pair">
+                <figure><img src={s.photoUrl} alt="Photo" /><figcaption>Photo</figcaption></figure>
+                <figure className="checker">
+                  {s.cutoutUrl !== null ? <img src={s.cutoutUrl} alt="Cut-out" data-testid="cutout-img" /> : <div className="ph">{s.busy === 'cutout' ? 'Removing background…' : ''}</div>}
+                  <figcaption>What the model sees</figcaption>
+                </figure>
+              </div>
+              )}
+        </div>
+        <input
+          ref={input} type="file" hidden accept=".png,.jpg,.jpeg,.webp,.bmp" data-testid="photo-input"
+          onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f !== undefined) void choosePhoto(f) }}
+        />
+        <label className="check">
+          <input type="checkbox" checked={s.keepBackground} disabled={working} onChange={e => { void setKeepBackground(e.target.checked) }} />
+          My picture already has a transparent background
+        </label>
+      </div>
+
+      <div className="create-card">
+        <h2>2. Options</h2>
+        <label className="field">
+          <span>Detail</span>
+          <select className="select" value={s.faces} disabled={working} onChange={e => setOptions({ faces: Number(e.target.value) })} data-testid="detail-select">
+            {DETAIL_PRESETS.map(p => <option key={p.faces} value={p.faces}>{p.label}</option>)}
+          </select>
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={s.textured} disabled={working} onChange={e => setOptions({ textured: e.target.checked })} />
+          Paint texture
+        </label>
+        <label className="field">
+          <span>Texture size</span>
+          <select className="select" value={s.texture} disabled={working || !s.textured} onChange={e => setOptions({ texture: Number(e.target.value) as 1024 | 2048 })}>
+            <option value={2048}>2048 × 2048 (sharper)</option>
+            <option value={1024}>1024 × 1024 (faster, less memory)</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Variation <em>(another number gives another try)</em></span>
+          <input className="input" type="number" min={0} max={999999} value={s.seed} disabled={working} onChange={e => setOptions({ seed: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} />
+        </label>
+        {s.busy === 'generate'
+          ? <button className="btn big" onClick={() => { void cancel() }} data-testid="cancel-generate">Cancel</button>
+          : <button className="btn primary big" disabled={working || s.cutoutUrl === null} onClick={() => { void generate() }} data-testid="generate">Create model</button>}
+        <Progress />
+        <ErrorBox />
+        <p className="hint">
+          With {s.status?.gpu.gpu?.name ?? 'your GPU'}: the shape takes under a minute; the texture a few minutes.
+          {s.status?.gpu.lowMemory === true ? ' Low-memory mode is on.' : ''}
+        </p>
+      </div>
+
+      <div className="create-card">
+        <h2>3. Result</h2>
+        {s.result === null
+          ? <p className="hint">The finished model appears here. Then rig it, or save it as it is.</p>
+          : <Result />}
+      </div>
+    </div>
+  )
+}
+
+function Result (): ReactElement {
+  const r = useCreate(s => s.result)!
+  const t = r.stats.times
+  return (
+    <div className="result" data-testid="create-result">
+      <dl className="stats">
+        <dt>Triangles</dt><dd>{r.stats.triangles.toLocaleString()} <em>(from {r.stats.highTriangles.toLocaleString()})</em></dd>
+        <dt>Vertices</dt><dd>{r.stats.vertices.toLocaleString()}</dd>
+        <dt>Texture</dt><dd>{r.stats.textured ? 'painted' : 'none'}</dd>
+        <dt>Time</dt><dd>{formatSeconds(r.stats.seconds)} <em>(shape {t.shape ?? 0} s{t.texture !== undefined ? `, texture ${t.texture} s` : ''})</em></dd>
+        {r.stats.peakMB !== null && <><dt>GPU memory</dt><dd>{(r.stats.peakMB / 1024).toFixed(1)} GB peak</dd></>}
+      </dl>
+      <button className="btn primary big" onClick={() => { void rigResult() }} data-testid="rig-result">Open in the rigger</button>
+      <button className="btn big" onClick={() => { void saveResult() }} data-testid="save-result">Save model (GLB)…</button>
+      <p className="hint">“Open in the rigger” adds it to your characters; with “Rig automatically” on it gets a skeleton straight away.</p>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------------------------- pieces
+function Progress () {
+  const busy = useCreate(s => s.busy)
+  const p = useCreate(s => s.progress)
+  const startedAt = useCreate(s => s.startedAt)
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (busy === null) return
+    const t = setInterval(() => tick(n => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [busy])
+  if (busy === null || busy === 'status') return null
+  const pct = p?.downloadedMB !== undefined && p.totalMB != null && p.totalMB > 0 ? Math.min(100, p.downloadedMB / p.totalMB * 100) : null
+  const elapsed = startedAt !== null ? formatSeconds((Date.now() - startedAt) / 1000) : ''
+  return (
+    <div className="progress" data-testid="create-progress">
+      <div className={`bar ${pct === null ? 'busy' : ''}`}><div style={{ width: pct === null ? '100%' : `${pct}%` }} /></div>
+      <div className="progress-text"><span>{progressText(busy, p)}</span><em>{elapsed}</em></div>
+      {(busy === 'install' || busy === 'models') && <button className="btn ghost" onClick={() => { void cancel() }}>Cancel (it resumes next time)</button>}
+    </div>
+  )
+}
+
+function ErrorBox () {
+  const error = useCreate(s => s.error)
+  if (error === null) return null
+  const advice = errorAdvice(error.code)
+  return (
+    <div className="create-error" data-testid="create-error">
+      <strong>{error.text.split('\n')[0]}</strong>
+      {error.text.includes('\n') && <pre>{error.text.split('\n').slice(1).join('\n')}</pre>}
+      {advice !== null && <p>{advice}</p>}
+      <a href="#" onClick={e => { e.preventDefault(); void engine?.openFolder() }}>Open the engine folder (engine.log)</a>
+    </div>
+  )
+}

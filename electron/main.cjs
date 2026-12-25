@@ -1,11 +1,13 @@
 // Desktop shell for Creature Auto Rigger (Electron).
 // Serves the built app (dist/) from a private app:// origin, so Web Workers, fetch() of the
 // bundled samples and localStorage (presets, layouts) work exactly as in a browser.
-// Nothing is loaded from the internet.
+// Nothing is loaded from the internet, except by the optional photo-to-3D engine (engine.cjs), which
+// downloads Python, its packages and the Hunyuan3D models only when the user installs it.
 const { app, BrowserWindow, protocol, net, shell, Menu, dialog, ipcMain } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const { pathToFileURL } = require('node:url')
+const engine = require('./engine.cjs')
 
 const DIST = path.join(__dirname, '..', 'dist')
 const ORIGIN = 'app://studio'
@@ -124,6 +126,7 @@ if (!single) {
     Menu.setApplicationMenu(null)
     serve()
     setupIpc()
+    engine.register(ipcMain)
     createWindow()
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
   })

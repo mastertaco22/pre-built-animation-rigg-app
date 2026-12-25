@@ -61,6 +61,8 @@
       "electron/preload.cjs",
       "electron/icon.png",
       "package.json",
+      "electron/engine.cjs",
+      "electron/engine-plan.cjs",
       "!node_modules/**/*"
     ],
     "asar": true,
@@ -98,6 +100,24 @@
         "dir"
       ],
       "icon": "electron/icon.png"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "engine",
+        "to": "engine",
+        "filter": [
+          "*.py",
+          "versions.json",
+          "requirements.lock.txt"
+        ]
+      },
+      {
+        "from": "engine-native",
+        "to": "engine/native",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ]
   }
 }

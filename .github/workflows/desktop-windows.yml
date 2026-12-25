@@ -20,7 +20,8 @@ jobs:
   # mesh helper) against the pinned torch/CUDA, so users need no Visual Studio or CUDA toolkit.
   # Cached by the pinned versions: only rebuilt when engine/versions.json or the build script change.
   engine-native:
-    runs-on: windows-latest
+    # CUDA 12.6's nvcc accepts Visual Studio 2017-2022 only; windows-latest has moved past that.
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
@@ -70,8 +71,33 @@ jobs:
           path: engine-native
           if-no-files-found: error
 
-  windows:
+  # Runs the app's real engine installer on a clean Windows machine (no GPU there, so it checks the
+  # install, the imports and the CPU paths; image-to-3D itself needs the user's NVIDIA card).
+  engine-install:
     needs: engine-native
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-native
+          path: engine-native
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the engine with the app's installer
+        run: node tools/engine/install-test.cjs "${{ runner.temp }}/engine"
+
+      - name: Engine log
+        if: always()
+        shell: pwsh
+        run: Get-Content "${{ runner.temp }}/engine/engine.log" -Tail 200 -ErrorAction SilentlyContinue
+
+  windows:
+    needs: [engine-native, engine-install]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

@@ -1,5 +1,6 @@
 import { useRef, type ReactElement } from 'react'
 import { importFiles, toast, useApp } from '../state/app'
+import { setMode, useCreate } from '../state/create'
 
 export const SAMPLES = ['human', 'kaiju', 'fox', 'horse', 'dragon', 'bird', 'snake', 'shark', 'spider', 'beetle', 'slime']
 
@@ -28,6 +29,7 @@ export function useOpenFiles (testId: string): { input: ReactElement, open: () =
 
 export function Header () {
   const autoRig = useApp(s => s.autoRig)
+  const mode = useCreate(s => s.mode)
   const { input, open } = useOpenFiles('file-input')
   return (
     <header className="header">
@@ -38,7 +40,11 @@ export function Header () {
           <span>Drop in a character, get it rigged</span>
         </div>
       </div>
-      <div className="header-actions">
+      <nav className="mode-tabs">
+        <button className={mode === 'rig' ? 'on' : ''} onClick={() => setMode('rig')} data-testid="mode-rig">Rig models</button>
+        <button className={mode === 'create' ? 'on' : ''} onClick={() => setMode('create')} data-testid="mode-create">Create from photo</button>
+      </nav>
+      <div className="header-actions" style={mode === 'create' ? { visibility: 'hidden' } : undefined}>
         <label className="check" title="Detect and rig every model as soon as it is opened">
           <input type="checkbox" checked={autoRig} onChange={e => useApp.setState({ autoRig: e.target.checked })} />
           Rig automatically

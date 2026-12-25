@@ -92,6 +92,25 @@ def models_present() -> bool:
     return all(os.path.isfile(p) for p in need)
 
 
+def download_size_mb() -> Optional[int]:
+    """Total size of the files download_models fetches, from the Hugging Face API (None if offline)."""
+    import fnmatch
+
+    from huggingface_hub import HfApi
+
+    try:
+        total = 0
+        for repo, allow, ignore in DOWNLOADS:
+            info = HfApi().model_info(repo, files_metadata=True)
+            for f in info.siblings:
+                name = f.rfilename
+                if any(fnmatch.fnmatch(name, a) for a in allow) and not any(fnmatch.fnmatch(name, i) for i in ignore):
+                    total += f.size or 0
+        return total // (1024 * 1024)
+    except Exception:  # noqa: BLE001 - the progress bar just shows no total
+        return None
+
+
 def download_models(progress: Progress) -> None:
     """Downloads the model files into HY3DGEN_MODELS/<repo>/<subfolder> (about 15 GB, once)."""
     from huggingface_hub import snapshot_download

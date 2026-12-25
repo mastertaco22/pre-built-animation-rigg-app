@@ -50,8 +50,9 @@ def _dir_bytes(path: str) -> int:
 class DownloadWatcher:
     """Reports how much has been written into the models folder while the models download."""
 
-    def __init__(self, cmd_id) -> None:
+    def __init__(self, cmd_id, total_mb=None) -> None:
         self.cmd_id = cmd_id
+        self.total_mb = total_mb
         self.stop = threading.Event()
         self.root = os.environ.get("HY3DGEN_MODELS") or os.path.join(os.path.expanduser("~"), ".cache", "hy3dgen")
         self.start_bytes = _dir_bytes(self.root) if os.path.isdir(self.root) else 0
@@ -63,11 +64,12 @@ class DownloadWatcher:
             mb = max(0, now - self.start_bytes) // (1024 * 1024)
             if mb != last and mb > 0:
                 last = mb
-                send({"id": self.cmd_id, "event": "progress", "stage": "download", "downloadedMB": int(mb)})
+                send({"id": self.cmd_id, "event": "progress", "stage": "download", "downloadedMB": int(mb),
+                      "totalMB": self.total_mb, "message": "Downloading the models…"})
 
 
 def main() -> None:
-    from hunyuan_engine import Engine, EngineError, download_models
+    from hunyuan_engine import Engine, EngineError, download_models, download_size_mb
 
     engine = Engine()
     send({"event": "ready", "pid": os.getpid()})
@@ -91,7 +93,7 @@ def main() -> None:
             if cmd == "info":
                 result = engine.info()
             elif cmd == "download":
-                watcher = DownloadWatcher(cmd_id)
+                watcher = DownloadWatcher(cmd_id, download_size_mb())
                 threading.Thread(target=watcher.run, daemon=True).start()
                 download_models(progress)
                 result = engine.info()
