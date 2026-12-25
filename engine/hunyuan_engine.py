@@ -163,7 +163,11 @@ def smooth_normals(mesh):
     return mesh
 
 
-def load_paint_unet(unet_dir: str, dtype):
+# Where load_paint_unet puts the six-view UNet (set by the code that builds the six-view model).
+PAINT_UNET_DEVICE = "cpu"
+
+
+def load_paint_unet(unet_dir: str, dtype, device: str = "cpu"):
     """Tencent's UNet2p5DConditionModel.from_pretrained, with less memory: the model is built without
     memory (meta tensors), the 7.3 GB fp32 checkpoint is memory-mapped instead of read whole, and each
     tensor is converted to the pipeline's dtype on the way in. The result is the same as theirs
@@ -177,7 +181,8 @@ def load_paint_unet(unet_dir: str, dtype):
     with torch.device("meta"):
         unet = UNet2p5DConditionModel(UNet2DConditionModel(**config))
     state = torch.load(os.path.join(unet_dir, PAINT_UNET_FILE), map_location="cpu", weights_only=True, mmap=True)
-    state = {k: v.to(dtype) for k, v in state.items()}
+    # Straight to the target device one tensor at a time: on the GPU path almost nothing stays in RAM.
+    state = {k: v.to(device=device, dtype=dtype) for k, v in state.items()}
     unet.load_state_dict(state, strict=True, assign=True)
     left = [n for n, t in list(unet.named_parameters()) + list(unet.named_buffers()) if t.is_meta]
     if left:
@@ -202,7 +207,7 @@ def use_low_memory_unet_loader() -> None:
         def from_pretrained(path, **kwargs):
             if "unet" in kwargs:
                 return real.from_pretrained(path, **kwargs)
-            unet = load_paint_unet(os.path.join(path, "unet"), kwargs.get("torch_dtype", torch.float32))
+            unet = load_paint_unet(os.path.join(path, "unet"), kwargs.get("torch_dtype", torch.float32), PAINT_UNET_DEVICE)
             # unet=None makes diffusers skip that component (its type check cannot handle this custom
             # class); the pipeline's constructor only registers it, so it is registered afterwards.
             pipe = real.from_pretrained(path, unet=None, **kwargs)
@@ -313,6 +318,42 @@ def use_low_memory_vae_loader() -> None:
 
     ShapeVAE.from_single_file = classmethod(from_single_file)
     ShapeVAE._car_low_memory = True
+
+
+def build_six_view_model(cfg, device: str):
+    """Tencent's Multiview_Diffusion_Net with the UNet (3.4 GB) loaded straight onto `device`, never
+    through system memory. The text encoder and VAE (about 0.8 GB together) wait in
+    system memory and each moves to the GPU only while it runs (accelerate hooks, chained so the
+    previous one leaves first). diffusers' enable_model_cpu_offload is not used: it first moves the
+    whole pipeline, UNet included, into system memory."""
+    import copy
+
+    import torch
+    from accelerate import cpu_offload_with_hook
+    from hy3dgen.texgen.utils.multiview_utils import Multiview_Diffusion_Net
+
+    global PAINT_UNET_DEVICE
+    use_low_memory_unet_loader()
+    c = copy.copy(cfg)
+    c.device = device  # Tencent's code ends with pipeline.to(device); the UNet is already there
+    PAINT_UNET_DEVICE = device
+    try:
+        net = Multiview_Diffusion_Net(c)
+    finally:
+        PAINT_UNET_DEVICE = "cpu"
+    pipe = net.pipeline
+    hook = None
+    for name in ("text_encoder", "image_encoder", "vae"):
+        part = getattr(pipe, name, None)
+        if isinstance(part, torch.nn.Module):
+            _, hook = cpu_offload_with_hook(part, device, prev_module_hook=hook)  # moves it to RAM now
+    # With some parts in RAM, diffusers would guess the pipeline's device from whichever part it looks
+    # at first; everything runs on `device`, as in Tencent's normal path.
+    run_on = torch.device(device)
+    pipe.__class__ = type(pipe.__class__.__name__, (pipe.__class__,), {
+        "device": property(lambda self: run_on), "_execution_device": property(lambda self: run_on)})
+    gc.collect()
+    return net
 
 
 class OnDemandModel:
@@ -458,9 +499,11 @@ class Engine:
     @staticmethod
     def _on_demand_paint(cfg, progress: Progress):
         """Low-memory texturing (GPUs under 14 GB, PCs with 16 GB of RAM). The light-removal model
-        (about 2.2 GB) runs wholly on the GPU; the six-view model (about 4.7 GB) waits in system
-        memory and diffusers moves one part at a time to the GPU. Each is loaded for its step and
-        freed afterwards, so they are never in memory together."""
+        (about 2.2 GB) runs wholly on the GPU. The six-view model's UNet (3.4 GB) is loaded straight
+        onto the GPU and its small parts take turns there (build_six_view_model). Each is loaded for
+        its step and freed afterwards, so they are never in memory together. diffusers' own CPU
+        offload is not used: it first moves the whole pipeline, UNet included, into system memory,
+        which a 16 GB PC with programs open does not have."""
         import copy
 
         from hy3dgen.texgen.pipelines import Hunyuan3DPaintPipeline
@@ -472,17 +515,11 @@ class Engine:
             c.device = "cuda"
             return Light_Shadow_Remover(c)
 
-        def multiview():
-            c = copy.copy(cfg)
-            c.device = "cpu"
-            net = Multiview_Diffusion_Net(c)
-            net.pipeline.enable_model_cpu_offload(device="cuda")
-            return net
-
         class OnDemandPaint(Hunyuan3DPaintPipeline):
             def load_models(self):  # called by Hunyuan3DPaintPipeline.__init__
                 self.models["delight_model"] = OnDemandModel("light-removal model", 3.0, delight, progress)
-                self.models["multiview_model"] = OnDemandModel("six-view texture model", 6.0, multiview, progress)
+                self.models["multiview_model"] = OnDemandModel("six-view texture model", 2.5,
+                                                               lambda: build_six_view_model(cfg, "cuda"), progress)
 
         return OnDemandPaint(cfg)
 

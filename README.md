@@ -99,7 +99,8 @@ and move to the GPU one at a time, so texturing takes a few minutes instead of u
 close big programs (browsers, games) while texturing. To fit in 16 GB the engine loads the models
 itself instead of with Tencent's loaders (same weights; the shape model needs well under 1 GB of RAM to
 load instead of about 8 GB), frees the shape model before texturing, and loads the two texture models one
-at a time, each only for its step. Before each big step it checks free memory and stops with advice
+at a time, each only for its step. The big part of the six-view texture model (3.4 GB) is loaded
+straight onto the graphics card, so texturing needs only about 1 GB of free system memory. Before each big step it checks free memory and stops with advice
 rather than letting Windows run out (which can freeze the PC). Memory use at each step is written to
 `engine.log`. A
 1024 texture or turning off *Paint texture* uses less memory still.
