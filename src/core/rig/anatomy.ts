@@ -41,9 +41,14 @@ export interface Foot {
 }
 
 function ctxOf (s: CurveSkeleton, pos: Float32Array, b: Bounds): Ctx {
+  // The middle of the body is at the thickest point (the skeleton's root), not the middle of the
+  // bounding box: one arm stretched out (a pose that is not symmetric) moves the box's middle.
+  const mid = (b.min[0] + b.max[0]) / 2
+  const rootX = s.nodes.length > 0 ? s.nodes[0].p[0] : mid
+  const cx = Math.abs(rootX - mid) < (b.max[0] - b.min[0]) * 0.3 ? rootX : mid
   return {
     s, b, pos,
-    cx: (b.min[0] + b.max[0]) / 2,
+    cx,
     h: b.max[1] - b.min[1],
     w: b.max[0] - b.min[0],
     len: b.max[2] - b.min[2],
@@ -288,7 +293,36 @@ function legDown (up: Up, y: number): Vec3[] {
  * of tips around one spot); arms come one per side, so such rings are skipped. Of the rest,
  * the longest branch on each side is the arm.
  */
-function findArms (c: Ctx, trunk: number[], top: number, skip: Set<number>, lowY: number, highY: number, maxFrac: number, face: Vec3 | undefined, legs: Vec3[][]): { l: Arm | null, r: Arm | null } {
+/**
+ * Height of a clear neck: the highest narrowing of the trunk with a much thicker head above it
+ * and a thicker body below (null when there is none, e.g. a head sunk into big shoulders). The
+ * highest, so a narrow waist under a broad chest is not taken for it; big-headed (chibi)
+ * characters have their neck low, so it is looked for from a little above the hips.
+ */
+export function headNeck (c: Ctx, trunk: number[], lowY: number, highY: number): number | null {
+  const nodes = trunk.map(n => c.s.nodes[n]).filter(n => n.p[1] > lowY && n.p[1] < highY - c.h * 0.02)
+  const widest = nodes.reduce((a, n) => Math.max(a, n.r), 0)
+  const narrow: Array<{ y: number, r: number }> = []
+  for (const n of nodes) {
+    if (n.p[1] < lowY + (highY - lowY) * 0.12) continue
+    let head = 0; let body = 0
+    for (const o of nodes) {
+      if (o.p[1] > n.p[1]) head = Math.max(head, o.r)
+      else body = Math.max(body, o.r)
+    }
+    // A head is a real part of the body, not a thin tuft or antenna on top.
+    if (head >= n.r * 1.2 && body >= n.r * 1.15 && head >= widest * 0.45) narrow.push({ y: n.p[1], r: n.r })
+  }
+  // The highest such narrowing; within it, its thinnest point.
+  const top = narrow.reduce<number | null>((a, n) => (a === null || n.y > a ? n.y : a), null)
+  const best = top === null
+    ? null
+    : narrow.filter(n => n.y >= top - c.h * 0.08).reduce((a, n) => (n.r < a.r ? n : a)).y
+  trace(`neck ${best === null ? 'none' : best.toFixed(3)}`)
+  return best
+}
+
+function findArms (c: Ctx, trunk: number[], top: number, skip: Set<number>, lowY: number, highY: number, maxFrac: number, face: Vec3 | undefined, legs: Vec3[][], neck: number | null = null): { l: Arm | null, r: Arm | null } {
   const onTrunk = new Set(trunk)
   const cands: Arm[] = []
   for (const t of c.s.tips) {
@@ -307,6 +341,8 @@ function findArms (c: Ctx, trunk: number[], top: number, skip: Set<number>, lowY
     if (Math.abs(p[0] - c.cx) < c.h * 0.08) continue
     // Below the face when the photo shows where it is.
     if (face !== undefined && P(c, j)[1] > face[1]) continue
+    // Arms grow from the body; what grows from the head (ears, horns, leaves) is not an arm.
+    if (neck !== null && P(c, j)[1] > neck + c.h * 0.02) continue
     // Bumps on a thigh are not arms: a hand is away from the legs.
     if (legs.some(leg => leg.some(q => dist3(q, p) < c.h * 0.06))) continue
     trace('  candidate')
@@ -438,7 +474,8 @@ export function readHumanoid (s: CurveSkeleton, pos: Float32Array, b: Bounds, ou
   const topY = b.max[1]
   const placed = new Set<string>()
   const feetTips = new Set([...hips.feet[0].tips, ...hips.feet[1].tips])
-  const arms = findArms(c, trunk, top, feetTips, hips.y, topY, 0.86, hints.face, hips.legs)
+  const neck = headNeck(c, trunk, hips.y, topY)
+  const arms = findArms(c, trunk, top, feetTips, hips.y, topY, 0.86, hints.face, hips.legs, neck)
   const found = [arms.l, arms.r].filter((a): a is Arm => a !== null)
   // Without traced arms, the widest part up top may be a hat or cap rather than arms.
   const below = hints.face !== undefined ? Math.min(hints.face[1], topY) : found.length > 0 ? topY : capBottom(c)
@@ -448,9 +485,9 @@ export function readHumanoid (s: CurveSkeleton, pos: Float32Array, b: Bounds, ou
   let neckY: number
   if (found.length > 0) {
     shoulderY = Math.max(...found.map(a => pointAt(a.pts, shoulderArc(c, a.pts, a.junction))[1]))
-    neckY = neckHeight(c, trunk, shoulderY + (below - shoulderY) * 0.05, shoulderY + (below - shoulderY) * 0.45)
+    neckY = neck !== null && neck > shoulderY ? neck : neckHeight(c, trunk, shoulderY + (below - shoulderY) * 0.05, shoulderY + (below - shoulderY) * 0.45)
   } else {
-    neckY = neckHeight(c, trunk, hips.y + (below - hips.y) * 0.45, hips.y + (below - hips.y) * 0.85)
+    neckY = neck ?? neckHeight(c, trunk, hips.y + (below - hips.y) * 0.45, hips.y + (below - hips.y) * 0.85)
     shoulderY = hips.y + (neckY - hips.y) * 0.85
   }
   const at = (y: number): Vec3 => tpts[firstAbove(tpts, y)]

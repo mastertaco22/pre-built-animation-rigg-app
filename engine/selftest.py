@@ -260,6 +260,31 @@ def test_photo_bake() -> None:
     out, _, info = photo_bake.mirror_hidden_side(render, tex, torch.ones(256, 256, 1, dtype=torch.bool, device=pos.device), 0, 0)
     check(info.get("mirrored") == 0.0, f"a lopsided model is not mirrored (symmetric on {info.get('symmetric', 0):.0%})")
 
+    # Seams: a sphere whose texture islands are each painted a different colour has hard colour steps
+    # along every seam; levelling them must make both sides of each seam (nearly) the same.
+    render = MeshRender(default_resolution=256, texture_size=256, device=dev)
+    render.load_mesh(mesh_uv_wrap(trimesh.creation.icosphere(subdivisions=3)))
+    edges = photo_bake._seam_edges(render)
+    covered = photo_bake._texel_features(render, torch.ones_like(render.vtx_pos[:, :1]))[..., 0].cpu().numpy() > 0.5
+    count, islands = cv2.connectedComponents(covered.astype(np.uint8))
+    colours = np.random.default_rng(1).integers(40, 220, size=(count, 3)).astype(np.uint8)
+    tex = colours[islands]
+    tex[~covered] = 0
+    # The gaps between islands are filled before levelling, as the engine does (uv_inpaint).
+    tex = cv2.inpaint(tex, (~covered).astype(np.uint8), 3, cv2.INPAINT_TELEA)
+
+    def seam_step(t: np.ndarray) -> float:
+        f = t.astype(np.float32)
+        mid = lambda s: (edges[:, s, 0] + edges[:, s, 1]) / 2
+        inward = lambda s: edges[:, s, 2] - mid(s)
+        at = lambda s: mid(s) + inward(s) / np.maximum(np.linalg.norm(inward(s), axis=1, keepdims=True), 1e-9) * 0.75
+        a = photo_bake._bilinear(f, at(0)[:, 0], at(0)[:, 1]); b = photo_bake._bilinear(f, at(1)[:, 0], at(1)[:, 1])
+        return float(np.linalg.norm(a - b, axis=1).mean())
+    before = seam_step(tex)
+    after = seam_step(photo_bake.level_seams(render, tex))
+    check(len(edges) > 0 and after < 0.2 * before,
+          f"texture seams levelled: mean colour step across {len(edges)} seam edges {before:.1f} -> {after:.1f}")
+
     # Whole bake on a sphere: generated views in a drifted colour, a photo in the true colour.
     render = MeshRender(default_resolution=256, texture_size=256, device=dev)
     render.load_mesh(mesh_uv_wrap(trimesh.creation.icosphere(subdivisions=4)))

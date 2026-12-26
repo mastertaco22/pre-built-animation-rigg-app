@@ -4,7 +4,7 @@ import type { BodyTypeId } from '../core/rig/types'
 import { FORMAT_INFO, type ExportFormat } from '../core/export/rigExport'
 import {
   applyAdjust, autoRig, cancelAdjust, canUseMixamo, desktop, resetJoints, rig, saveActive, setBodyType, setFormat, setNaming,
-  setPose, showInFolder, startAdjust, turn, useApp, type Item
+  setKeepPose, setPose, showInFolder, startAdjust, turn, useApp, type Item
 } from '../state/app'
 
 function Section ({ title, children, right }: { title: string, children: ReactNode, right?: ReactNode }) {
@@ -68,6 +68,29 @@ function OrientationSection ({ item }: { item: Item }) {
           <button className="btn" disabled={busy} onClick={() => turn(item.id, 'reset')}>Reset</button>
         </div>
       </details>
+    </Section>
+  )
+}
+
+/** What straightening did to the model's pose, with a way back to the model's own pose. */
+function PoseSection ({ item }: { item: Item }) {
+  const busy = item.status === 'loading' || item.status === 'detecting' || item.status === 'rigging'
+  const p = item.pose
+  if (p === null) return null
+  const sym = p.symmetry !== null ? ` (${Math.round(p.symmetry * 100)}% of it mirrored onto itself)` : ''
+  const what = p.tpose && p.evened
+    ? 'The arms were raised to a T-pose and left and right were evened out'
+    : p.tpose ? 'The arms were raised to a T-pose' : `Left and right were evened out${sym}`
+  return (
+    <Section
+      title="Pose"
+      right={<span className={`badge ${p.straightened ? 'high' : 'manual'}`} data-testid="pose-badge">{p.straightened ? 'Straightened' : 'As made'}</span>}
+    >
+      {p.straightened
+        ? <p className="hint" data-testid="pose-text">{what}, then the model was rigged again in that pose. The saved model is the straightened one.</p>
+        : <p className="hint" data-testid="pose-text">Kept as made: {p.reason ?? 'nothing to straighten'}.</p>}
+      {p.straightened && <button className="btn" disabled={busy} onClick={() => setKeepPose(item.id, true)} data-testid="keep-pose">Use the original pose</button>}
+      {item.keepPose && <button className="btn" disabled={busy} onClick={() => setKeepPose(item.id, false)} data-testid="straighten-pose">Straighten the pose</button>}
     </Section>
   )
 }
@@ -197,6 +220,7 @@ export function SidePanel () {
       <div className="side-scroll">
         <CharacterSection item={item} />
         <OrientationSection item={item} />
+        <PoseSection item={item} />
         <RigSection item={item} />
         <SaveSection item={item} />
       </div>

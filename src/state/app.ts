@@ -4,13 +4,13 @@ import { Vector3, type Mesh, type Texture } from 'three'
 import type { Studio } from '../viewer/Studio'
 import { importModelFiles, type ImportedModel } from '../core/import/ModelImporter'
 import { bakeTransform, centeringOffset, computeBounds, sanitizeName } from '../core/import/prepareModel'
-import type { ModelTransform, Vec3 } from '../core/types'
+import { IDENTITY_TRANSFORM, type ModelTransform, type Vec3 } from '../core/types'
 import type { CollisionMesh } from '../core/util/CollisionMesh'
 import { getTemplate } from '../core/rig/templates'
 import { buildRig, requiredMarkers } from '../core/rig/RigBuilder'
 import type { BodyTypeId, MarkerPositions, RigData } from '../core/rig/types'
 import { buildSkinnedCreature, type SkinData, type SkinnedCreature } from '../core/rig/creature'
-import { initialTransform, detectAndOrient, placeJoints, rigAndSkin, type Rigged } from '../core/autorig/pipeline'
+import { initialTransform, detectAndOrient, placeJoints, placeStraightened, rigAndSkin, type Rigged } from '../core/autorig/pipeline'
 import type { Detection } from '../core/detect/detect'
 import { exportRig, FORMAT_INFO, mixamoAvailable, type BoneNaming, type ExportFormat } from '../core/export/rigExport'
 import type { FbxTextureBytes } from '../core/export/fbx/fbxExport'
@@ -42,6 +42,21 @@ export interface Item {
   stats: Rigged['stats'] | null
   /** Where (or as what) the current rig was last saved; null when not saved since rigging. */
   saved: string | null
+  /** How the model's pose was handled at the last automatic joint placement. */
+  pose: PoseInfo | null
+  /** The user chose to keep the model's own pose (no straightening). */
+  keepPose: boolean
+}
+
+/** What straightening did (pose/straighten.ts). */
+export interface PoseInfo {
+  straightened: boolean
+  tpose: boolean
+  evened: boolean
+  /** Share of the model that mirrors onto itself, before (0..1). */
+  symmetry: number | null
+  /** Why the pose was kept (when not straightened). */
+  reason?: string
 }
 
 export interface Toast { id: number, kind: 'info' | 'success' | 'warning' | 'error', text: string, detail?: string, path?: string }
@@ -99,6 +114,8 @@ interface Heavy {
   run: number
   /** For a model made from a photo: direction toward the photo's camera (file axes). */
   camera?: [number, number, number]
+  /** The model straightened into a symmetric pose (creature space), or null for its own pose. */
+  straight: Mesh[] | null
 }
 const heavy = new Map<string, Heavy>()
 let studio: Studio | null = null
@@ -178,7 +195,7 @@ function refreshDisplay (reframe: boolean): void {
     return
   }
   if (h.baked === null) {
-    h.baked = bakeTransform(h.model.meshes, item.transform)
+    h.baked = h.straight ?? bakeTransform(h.model.meshes, item.transform)
     h.collision = null
   }
   if (h.creature !== null && !st.adjusting && item.status === 'rigged') {
@@ -255,13 +272,13 @@ export async function importFiles (files: File[], opts: ImportOptions = {}): Pro
     const item: Item = {
       id, name: group[0].name.replace(/\.[^.]+$/, ''), format: group[0].name.split('.').pop()!.toUpperCase(), vertices: 0, warnings: [],
       status: 'loading', progress: 0, label: 'Reading file…', bodyType: 'humanoid', typeLocked: false, detection: null,
-      transform: { rotation: [0, 0, 0], forwardYaw: 0, scale: 1, offset: [0, 0, 0] }, markers: {}, jointsEdited: false, stats: null, saved: null
+      transform: { rotation: [0, 0, 0], forwardYaw: 0, scale: 1, offset: [0, 0, 0] }, markers: {}, jointsEdited: false, stats: null, saved: null, pose: null, keepPose: false
     }
     set(s => ({ items: [...s.items, item], activeId: s.activeId ?? id }))
     try {
       await frame()
       const model = await importModelFiles(group)
-      heavy.set(id, { model, baked: null, collision: null, rig: null, skins: null, creature: null, run: 0, camera: opts.camera })
+      heavy.set(id, { model, baked: null, collision: null, rig: null, skins: null, creature: null, run: 0, camera: opts.camera, straight: null })
       const transform = initialTransform(model.meshes)
       const warnings = [...model.warnings]
       if (transform.scale !== 1) {
@@ -308,7 +325,7 @@ async function detect (id: string, orient: boolean): Promise<boolean> {
   try {
     const { transform, detection } = detectAndOrient(h.model.meshes, item.transform, orient, h.camera)
     if (h.run !== run) return false
-    h.baked = null; h.collision = null; h.creature = null; h.rig = null; h.skins = null
+    h.baked = null; h.collision = null; h.creature = null; h.rig = null; h.skins = null; h.straight = null
     patch(id, { transform, detection, bodyType: item.typeLocked ? item.bodyType : detection.bodyType, status: 'needs-rig', label: '', jointsEdited: false })
     return true
   } catch (e) {
@@ -327,14 +344,30 @@ export async function rig (id: string, keepJoints = false): Promise<void> {
   await frame()
   try {
     if (h.baked === null || h.collision === null || !keepJoints) {
-      const placed = placeJoints(h.model.meshes, item.transform, item.bodyType)
+      let placed
+      if (item.keepPose) {
+        placed = placeJoints(h.model.meshes, item.transform, item.bodyType)
+        h.straight = null
+        patch(id, { pose: { straightened: false, tpose: false, evened: false, symmetry: null, reason: 'you chose to keep the model\'s own pose' } })
+      } else {
+        // Straightened into a symmetric pose first where that is safe (pose/straighten.ts).
+        const sp = await placeStraightened(h.model.meshes, item.transform, item.bodyType, (f, label) => {
+          if (h.run === run) patch(id, { progress: f * 0.5, label })
+        })
+        if (h.run !== run) return
+        placed = sp.placed
+        h.straight = sp.straight
+        const r = sp.result
+        patch(id, { pose: { straightened: sp.straight !== null, tpose: sp.straight !== null && r?.tpose === true, evened: sp.straight !== null && r?.evened === true, symmetry: r?.symmetry ?? null, reason: sp.reason } })
+      }
       h.baked = placed.baked; h.collision = placed.collision
       if (!keepJoints) patch(id, { markers: placed.markers, jointsEdited: false })
     }
     const markers = itemById(id)!.markers
     let last = 0
+    const base = itemById(id)!.pose?.straightened === true && !keepJoints ? 0.5 : 0
     const res = await rigAndSkin(h.baked, h.collision, item.bodyType, markers, (f, label) => {
-      if (h.run === run && (f - last > 0.02 || f >= 1)) { last = f; patch(id, { progress: f, label }) }
+      if (h.run === run && (f - last > 0.02 || f >= 1)) { last = f; patch(id, { progress: base + f * (1 - base), label }) }
     })
     if (h.run !== run) return
     h.rig = res.rig; h.skins = res.skins
@@ -365,6 +398,15 @@ export function setBodyType (id: string, bodyType: BodyTypeId): void {
   void rig(id)
 }
 
+/** Keeps the model's own pose, or straightens it again (re-rigs either way). */
+export function setKeepPose (id: string, keep: boolean): void {
+  const item = itemById(id); const h = heavy.get(id)
+  if (item === undefined || h === undefined || item.keepPose === keep) return
+  h.baked = null; h.collision = null; h.creature = null; h.rig = null; h.skins = null; h.straight = null
+  patch(id, { keepPose: keep })
+  void rig(id)
+}
+
 export type Turn = 'left' | 'right' | 'around' | 'tip-forward' | 'tip-back' | 'roll' | 'upside-down' | 'reset'
 
 /**
@@ -388,7 +430,7 @@ export function turn (id: string, how: Turn): void {
     case 'reset': t.rotation = [0, 0, 0]; t.forwardYaw = 0; reorient = true; break
   }
   t.offset = centeringOffset(h.model.meshes, t)
-  h.baked = null; h.collision = null; h.creature = null; h.rig = null; h.skins = null
+  h.baked = null; h.collision = null; h.creature = null; h.rig = null; h.skins = null; h.straight = null
   patch(id, { transform: t })
   void autoRig(id, reorient)
 }
@@ -418,7 +460,9 @@ export async function applyAdjust (): Promise<void> {
 export function resetJoints (): void {
   const item = activeItem(); const h = heavy.get(item?.id ?? '')
   if (item === undefined || h === undefined) return
-  const placed = placeJoints(h.model.meshes, item.transform, item.bodyType)
+  const placed = h.straight !== null
+    ? placeJoints(h.straight, IDENTITY_TRANSFORM, item.bodyType)
+    : placeJoints(h.model.meshes, item.transform, item.bodyType)
   h.baked = placed.baked; h.collision = placed.collision
   patch(item.id, { markers: placed.markers, jointsEdited: false })
 }

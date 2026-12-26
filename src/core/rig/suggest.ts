@@ -7,6 +7,7 @@ import {
   refineQuadrupedBody, refineWings
 } from './refine'
 import { curveSkeleton } from './curveSkeleton'
+import { COARSE, mirrorSymmetry, SYMMETRIC } from '../pose/symmetry'
 import { readBiped, readHumanoid, readQuadruped, type BodyHints } from './anatomy'
 
 export interface Bounds { min: Vec3, max: Vec3 }
@@ -34,7 +35,7 @@ export function guessToPoint (guess: Vec3, b: Bounds): Vec3 {
  * quadruped from the lowest vertices), then re-centers markers inside the mesh.
  * The result is only a starting point: the user is expected to check and drag markers.
  */
-export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh, hints: BodyHints = {}): MarkerPositions {
+export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh, hints: BodyHints = {}, info: { traced?: boolean, symmetric?: boolean } = {}): MarkerPositions {
   const pos = collision.welded.positions
   const b = boundsOf(pos)
   const out: MarkerPositions = {}
@@ -53,6 +54,7 @@ export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh
       ? read(curveSkeleton(body.pos, body.tri), body.pos, boundsOf(body.pos), out, hints)
       : read(curveSkeleton(pos, collision.welded.triangles), pos, b, out, hints)
   }
+  info.traced = traced !== null
   switch (traced !== null ? 'traced' : template.id) {
     case 'traced': if (template.id === 'dragon') refineWings(out, probe); break
     case 'quadruped': refineQuadruped(out, pos, b); break
@@ -67,7 +69,10 @@ export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh
     case 'blob': refineBlob(out, probe); break
   }
 
-  recenterMarkers(template, out, collision, traced ?? undefined)
+  // A model that mirrors onto itself gets a mirrored rig (see enforceSymmetry).
+  const symmetric = traced !== null && mirrorSymmetry(pos, COARSE) >= SYMMETRIC
+  info.symmetric = symmetric
+  recenterMarkers(template, out, collision, traced ?? undefined, symmetric)
   return out
 }
 
@@ -84,7 +89,7 @@ function bodyOnly (pos: Float32Array, tri: Uint32Array, b: Bounds, halfWidth: nu
 }
 
 /** Moves markers inside the mesh along their snap axes (center markers onto the center plane). */
-export function recenterMarkers (template: BodyTemplate, out: MarkerPositions, collision: CollisionMesh, traced?: Set<string>): void {
+export function recenterMarkers (template: BodyTemplate, out: MarkerPositions, collision: CollisionMesh, traced?: Set<string>, average = false): void {
   const b = boundsOf(collision.welded.positions)
   for (const m of template.markers) {
     if (out[m.id] === undefined) continue
@@ -102,7 +107,7 @@ export function recenterMarkers (template: BodyTemplate, out: MarkerPositions, c
     }
     out[m.id] = [p.x, p.y, p.z]
   }
-  enforceSymmetry(template, out, (b.min[0] + b.max[0]) / 2, traced)
+  enforceSymmetry(template, out, (b.min[0] + b.max[0]) / 2, traced, average)
 }
 
 /**
@@ -110,12 +115,22 @@ export function recenterMarkers (template: BodyTemplate, out: MarkerPositions, c
  * Pairs that were both traced on the model itself are left as they are (a pose that is not
  * symmetric, such as one arm raised); a side that was not found copies the other side.
  */
-export function enforceSymmetry (template: BodyTemplate, markers: MarkerPositions, centerX = 0, traced?: Set<string>): void {
+export function enforceSymmetry (template: BodyTemplate, markers: MarkerPositions, centerX = 0, traced?: Set<string>, average = false): void {
   for (const m of template.markers) {
     if (m.side === 'C') { markers[m.id] = [centerX, markers[m.id][1], markers[m.id][2]]; continue }
     if (traced !== undefined && m.mirror !== undefined) {
       const l = m.side === 'L' ? m.id : m.mirror; const r = m.side === 'L' ? m.mirror : m.id
-      if (traced.has(l) && traced.has(r)) continue
+      if (traced.has(l) && traced.has(r)) {
+        // On a model that is itself symmetric, the two traced sides only differ by tracing
+        // noise: both become the average of the two (one mirrored).
+        if (average && m.side === 'L' && markers[l] !== undefined && markers[r] !== undefined) {
+          const a = markers[l]; const b = markers[r]
+          const x = ((a[0] - centerX) + (centerX - b[0])) / 2
+          markers[l] = [centerX + x, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
+          markers[r] = [centerX - x, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
+        }
+        continue
+      }
       if (traced.has(r) && !traced.has(l) && m.side === 'R') {
         const p = markers[m.id]
         markers[m.mirror] = [2 * centerX - p[0], p[1], p[2]]

@@ -8,7 +8,8 @@ re-implements the models. The steps are the ones of Hunyuan3D-2's gradio_app.py:
   2. shape: Hunyuan3D-DiT-v2-mini-Turbo      - Hunyuan3DDiTFlowMatchingPipeline (+ FlashVDM on GPU)
   3. clean-up + low poly: floaters, degenerate faces, quadric reduction to the target face count
   4. texture: Hunyuan3D-Paint-v2-0-Turbo     - Hunyuan3DPaintPipeline (UV unwrap, delight, 6 views), then
-     photo_bake.bake: the six views plus the photo itself, colour-matched (see photo_bake.py)
+     photo_bake.bake: the six views plus the photo itself, colour-matched (see photo_bake.py), then
+     the hidden side mirrored, colours cleaned and the texture's seams levelled
 
 Low graphics memory (the target is an 8 GB laptop GPU): the shape model is moved back to
 system memory before texturing, and the texture models use diffusers' model CPU offload,
@@ -385,6 +386,11 @@ def photo_paint_class():
                 t0 = time.time()
                 filled = photo_bake.clean_texture(filled)
                 print(f"[texture] colours cleaned in {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
+            # Last: both sides of every seam of the texture get the same colour (no lines on the model).
+            t0 = time.time()
+            filled = photo_bake.level_seams(self.render, np.ascontiguousarray(filled[..., :3]).astype(np.uint8),
+                                            log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+            print(f"[texture] seams levelled in {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             self.render.set_texture(torch.tensor(filled / 255).float().to(texture.device))
             return self.render.save_mesh()
 

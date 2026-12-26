@@ -522,6 +522,12 @@ MIRROR_SEEN = (0.30, 0.65)    # photo camera's cosine on a texel: not seen at or
 MIRROR_MATCH = 0.01           # a mirrored point must be this close to the surface (share of the model's size)
 MIRROR_MIN_SYMMETRIC = 0.6    # share of the surface that must be mirror-symmetric to mirror at all
 MIRROR_NORMAL = 0.5           # the mirrored surface must face the same way (dot of normals)
+# Where the photo sees both sides, but one much more squarely (a three-quarter photo: the far eye is
+# squashed into a few pixels), the far side also takes the near side's colours, so both eyes match.
+# Only where the surface mirrors closely (normals within about 25 degrees), and in proportion to how
+# much more squarely the near side is seen (camera cosines MIRROR_BETTER apart: none to all).
+MIRROR_BETTER = (0.08, 0.30)
+MIRROR_BETTER_NORMAL = 0.9
 
 
 def _texel_features(render, per_vertex):
@@ -583,15 +589,16 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     # Projected at the texture's size, so every texel the camera sees gets a value.
     res = max(render.default_resolution[0], int(texture.shape[0]))
     _, cos, _ = render.back_project(np.ones((res, res, 1), np.float32), p_elev, p_azim)
-    seen = torch.clamp((cos[..., 0] - MIRROR_SEEN[0]) / (MIRROR_SEEN[1] - MIRROR_SEEN[0]), 0, 1)
     # Close pinholes the projection leaves (a texel between two picture pixels).
-    seen = torch.nn.functional.max_pool2d(seen[None, None], 3, 1, 1)[0, 0]
+    square = torch.nn.functional.max_pool2d(torch.clamp(cos[..., 0], 0, 1)[None, None], 3, 1, 1)[0, 0]
+    seen = torch.clamp((square - MIRROR_SEEN[0]) / (MIRROR_SEEN[1] - MIRROR_SEEN[0]), 0, 1)
 
     cov = covered.cpu().numpy()
     P = pos.cpu().numpy()[cov].astype(np.float64)
     N = nrm.cpu().numpy()[cov].astype(np.float64)
     N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-8)
     S = seen.cpu().numpy()[cov]
+    Q = square.cpu().numpy()[cov]
     if len(P) < 1000:
         info["mirrored"] = 0.0
         return texture, mask, info
@@ -606,7 +613,7 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
         return texture, mask, info
 
     src = S > 0.5
-    targets = np.nonzero(S < 1.0)[0]
+    targets = np.arange(len(S))
     tree = cKDTree(P[src])
     src_index = np.nonzero(src)[0]
     d = P[targets] @ normal - offset
@@ -618,14 +625,22 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     idx = np.where(found, idx, 0)
     dist = np.where(found, dist, np.inf)
     # The nearest of the 4 whose surface faces the mirrored way (not the other face of a thin spike).
-    facing = (np.einsum("tkc,tc->tk", N[src_index[idx]], qn) >= MIRROR_NORMAL) & found
+    agree = np.einsum("tkc,tc->tk", N[src_index[idx]], qn)
+    facing = (agree >= MIRROR_NORMAL) & found
     pick = np.argmax(facing, axis=1)
-    ok = facing[np.arange(len(pick)), pick]
-    chosen = src_index[idx[np.arange(len(pick)), pick]]
-    near = dist[np.arange(len(pick)), pick] / size
+    rows = np.arange(len(pick))
+    ok = facing[rows, pick]
+    chosen = src_index[idx[rows, pick]]
+    near = dist[rows, pick] / size
     close = np.clip(2 - 2 * near / MIRROR_MATCH, 0, 1) * ok
-    # Mirror in proportion to how much better the mirrored point is seen than the texel itself.
+    # Mirror in proportion to how much better the mirrored point is seen than the texel itself ...
     w = close * np.clip(S[chosen] - S[targets], 0, 1)
+    # ... and, where both are seen, how much more squarely (both eyes of a three-quarter photo).
+    better = np.clip((Q[chosen] - Q[targets] - MIRROR_BETTER[0]) / (MIRROR_BETTER[1] - MIRROR_BETTER[0]), 0, 1)
+    better *= (agree[rows, pick] >= MIRROR_BETTER_NORMAL) * S[chosen]
+    w = np.maximum(w, close * better)
+    keep = w > 1e-3
+    targets, chosen, w = targets[keep], chosen[keep], w[keep]
 
     flat = texture.reshape(-1, texture.shape[-1]).clone()
     cov_index = torch.nonzero(covered.reshape(-1), as_tuple=False)[:, 0].cpu().numpy()
@@ -636,9 +651,11 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     new_mask = mask.reshape(-1).clone()
     new_mask[t_idx[wt[:, 0] > 0.5]] = True
     hidden = float((S < 0.5).mean())
-    info["mirrored"] = round(float((w > 0.5).sum()) / max(1, int((S < 0.5).sum())), 3)
+    info["mirrored"] = round(float(((w > 0.5) & (S[targets] < 0.5)).sum()) / max(1, int((S < 0.5).sum())), 3)
+    info["evened"] = round(float(((w > 0.5) & (S[targets] >= 0.5)).sum()) / max(1, len(S)), 3)
     log(f"hidden side mirrored from the photo's side: {info['mirrored']:.0%} of the {hidden:.0%} of the model the "
-        f"photo does not see (model mirror-symmetric on {symmetric:.0%})")
+        f"photo does not see (model mirror-symmetric on {symmetric:.0%}); {info['evened']:.0%} of the model, seen "
+        "at a slant, took the colours of its squarely seen mirror side")
     return flat.reshape(texture.shape), new_mask.reshape(mask.shape), info
 
 
@@ -667,3 +684,106 @@ def clean_texture(texture: np.ndarray) -> np.ndarray:
     hsv = cv2.cvtColor(np.clip(mix, 0, 255).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
     hsv[..., 1] = np.clip(hsv[..., 1] * FLAT_SATURATION, 0, 255)
     return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
+
+
+# Seams (level_seams): the texture is cut into islands, and two islands meet along every seam of the
+# model. Each side is painted separately (and cleaned separately), so the colours on the two sides
+# rarely agree, which shows as a thin line on the model (often down the middle of the face). This
+# pulls both sides of every seam to their shared average, fading out over SEAM_DEPTH texels (for a
+# 2048 texture; scaled with the size). Only the smooth colour is levelled (compared after a small
+# blur), so sharp detail next to a seam stays sharp.
+SEAM_DEPTH = 8
+SEAM_BLUR = 1.5
+
+
+def _seam_edges(render) -> np.ndarray:
+    """Seams of the render's mesh as an E x 2 x 3 array of texel coordinates: for each seam edge
+    and each of its two sides, (start, end, opposite corner of the face) as x, y in texels."""
+    pos = render.vtx_pos.cpu().numpy().astype(np.float64)
+    fp = render.pos_idx.cpu().numpy().astype(np.int64)
+    fu = render.uv_idx.cpu().numpy().astype(np.int64)
+    uv = render.vtx_uv.cpu().numpy().astype(np.float64)
+    size = render.texture_size if isinstance(render.texture_size, int) else render.texture_size[0]
+    # The same corner can be stored as several vertices (one per island): weld by position.
+    scale = max(float(np.ptp(pos, 0).max()), 1e-9) * 1e-6
+    _, wid = np.unique(np.round(pos / scale).astype(np.int64), axis=0, return_inverse=True)
+    wid = wid.reshape(-1)
+    k0 = np.array([0, 1, 2]); k1 = np.array([1, 2, 0]); k2 = np.array([2, 0, 1])
+    a = wid[fp[:, k0]].reshape(-1); b = wid[fp[:, k1]].reshape(-1)
+    ua = fu[:, k0].reshape(-1); ub = fu[:, k1].reshape(-1); uc = fu[:, k2].reshape(-1)
+    key = np.minimum(a, b) * (wid.max() + 1) + np.maximum(a, b)
+    order = np.argsort(key, kind="stable")
+    ks = key[order]
+    first = np.nonzero((ks[:-1] == ks[1:]) & np.r_[True, ks[1:-1] != ks[:-2]] & np.r_[ks[2:] != ks[1:-1], True])[0]
+    i, j = order[first], order[first + 1]
+    # Line side j up with side i (same start corner).
+    flip = a[j] != a[i]
+    ja = np.where(flip, ub[j], ua[j]); jb = np.where(flip, ua[j], ub[j])
+    tx = lambda idx: np.stack([uv[idx, 0] * size - 0.5, uv[idx, 1] * size - 0.5], -1)
+    s1 = np.stack([tx(ua[i]), tx(ub[i]), tx(uc[i])], 1)
+    s2 = np.stack([tx(ja), tx(jb), tx(uc[j])], 1)
+    differ = (np.abs(s1[:, :2] - s2[:, :2]).max(axis=(1, 2)) > 0.5)
+    return np.stack([s1[differ], s2[differ]], 1)
+
+
+def _bilinear(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    h, w = img.shape[:2]
+    x = np.clip(x, 0, w - 1.001); y = np.clip(y, 0, h - 1.001)
+    x0 = x.astype(np.int64); y0 = y.astype(np.int64)
+    fx = (x - x0)[:, None]; fy = (y - y0)[:, None]
+    return (img[y0, x0] * (1 - fx) * (1 - fy) + img[y0, x0 + 1] * fx * (1 - fy)
+            + img[y0 + 1, x0] * (1 - fx) * fy + img[y0 + 1, x0 + 1] * fx * fy)
+
+
+def level_seams(render, texture: np.ndarray, log: Log = lambda _: None) -> np.ndarray:
+    """Evens out the colours across the texture's seams (H x W x 3 uint8, as uv_inpaint returns it).
+    Returns the new texture."""
+    import cv2
+
+    edges = _seam_edges(render)
+    if len(edges) == 0:
+        return texture
+    tex = texture[..., :3].astype(np.float32)
+    h, w = tex.shape[:2]
+    # Blurred from the model's own texels only (not the gaps between islands).
+    import torch
+    inside = (_texel_features(render, torch.ones_like(render.vtx_pos[:, :1]))[..., 0] > 0.5).cpu().numpy().astype(np.float32)
+    if inside.shape != (h, w):
+        inside = cv2.resize(inside, (w, h), interpolation=cv2.INTER_NEAREST)
+    sigma = SEAM_BLUR * w / 2048 + 0.5
+    smooth = cv2.GaussianBlur(tex * inside[..., None], (0, 0), sigma) / np.maximum(cv2.GaussianBlur(inside, (0, 0), sigma), 1e-3)[..., None]
+    depth = max(3.0, SEAM_DEPTH * w / 2048)
+    start, end, opp = edges[:, :, 0], edges[:, :, 1], edges[:, :, 2]          # E x 2 x 2
+    along = end - start
+    length = np.linalg.norm(along, axis=-1).max(axis=1)                         # E
+    unit = along / np.maximum(np.linalg.norm(along, axis=-1, keepdims=True), 1e-9)
+    inward = np.stack([-unit[..., 1], unit[..., 0]], -1)
+    side = np.sign(np.einsum("esc,esc->es", opp - start, inward))[..., None]
+    inward = inward * np.where(side == 0, 1, side)
+    # Sample points along every edge, about two per texel.
+    n = np.maximum(2, np.ceil(length * 2).astype(np.int64) + 1)
+    e_id = np.repeat(np.arange(len(edges)), n)
+    t = np.concatenate([np.linspace(0, 1, k) for k in n])[:, None]
+    p = [start[e_id, s] + along[e_id, s] * t for s in (0, 1)]
+    c = [_bilinear(smooth, p[s][:, 0] + inward[e_id, s, 0] * 0.75, p[s][:, 1] + inward[e_id, s, 1] * 0.75) for s in (0, 1)]
+    target = (c[0] + c[1]) / 2
+    num = np.zeros((h * w, 3), np.float64)
+    den = np.zeros(h * w, np.float64)
+    for s in (0, 1):
+        delta = target - c[s]
+        for d in np.arange(-1.0, depth + 0.01, 0.5):
+            fall = 1.0 if d <= 0.75 else max(0.0, 1 - (d - 0.75) / (depth - 0.75))
+            if fall <= 0:
+                continue
+            q = p[s] + inward[e_id, s] * d
+            x = np.clip(np.rint(q[:, 0]).astype(np.int64), 0, w - 1)
+            y = np.clip(np.rint(q[:, 1]).astype(np.int64), 0, h - 1)
+            idx = y * w + x
+            np.add.at(num, idx, delta * fall)
+            np.add.at(den, idx, 1.0)
+    hit = den > 0
+    out = tex.reshape(-1, 3).copy()
+    out[hit] += (num[hit] / den[hit, None]).astype(np.float32)
+    before = float(np.linalg.norm(c[0] - c[1], axis=1).mean())
+    log(f"texture seams levelled: {len(edges)} seam edges, mean colour step {before:.1f} -> 0 (0-255 RGB)")
+    return np.clip(out.reshape(h, w, 3), 0, 255).astype(np.uint8)

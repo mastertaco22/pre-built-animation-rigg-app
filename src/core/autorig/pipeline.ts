@@ -10,6 +10,7 @@ import { buildRig } from '../rig/RigBuilder'
 import type { SkinData } from '../rig/creature'
 import { computeSkinAsync, skinRequestFromMeshes } from '../skin/skinClient'
 import { detectCharacter, type Detection } from '../detect/detect'
+import { COARSE, mirrorSymmetry, straightenSafely, type StraightenResult } from '../pose/straighten'
 
 /**
  * The one-click auto-rig pipeline:
@@ -54,14 +55,17 @@ export interface Placed {
   baked: Mesh[]
   collision: CollisionMesh
   markers: MarkerPositions
+  /** The limbs were traced along the model's curve skeleton (not only guessed from its shape). */
+  traced: boolean
 }
 
 /** Bakes the orientation and places the joints for a body type. */
 export function placeJoints (meshes: Mesh[], transform: ModelTransform, bodyType: BodyTypeId, hints: BodyHints = {}): Placed {
   const baked = bakeTransform(meshes, transform)
   const collision = new CollisionMesh(baked)
-  const markers = suggestMarkers(getTemplate(bodyType), collision, hints)
-  return { baked, collision, markers }
+  const info: { traced?: boolean } = {}
+  const markers = suggestMarkers(getTemplate(bodyType), collision, hints, info)
+  return { baked, collision, markers, traced: info.traced === true }
 }
 
 export interface Rigged {
@@ -79,3 +83,73 @@ export async function rigAndSkin (baked: Mesh[], collision: CollisionMesh, bodyT
   const vertices = baked.reduce((a, m) => a + m.geometry.getAttribute('position').count, 0)
   return { rig, skins: res.perMesh, stats: { bones: rig.bones.length, vertices, ms: performance.now() - t0, invisible: res.stats.invisibleVertices } }
 }
+
+/** Body types whose limbs are traced well enough to straighten them. */
+export const STRAIGHTENABLE: BodyTypeId[] = ['humanoid', 'biped', 'quadruped', 'dragon']
+
+export interface StraightPlaced {
+  /** Joints on the model that will be rigged (the straightened one when straightened). */
+  placed: Placed
+  /** The straightened model (creature space, on the ground), or null when kept as it was. */
+  straight: Mesh[] | null
+  result: StraightenResult | null
+  /** Why the model was kept as it was (when straight is null). */
+  reason?: string
+  /** Mirror symmetry (0..1) before and after each straightening round. */
+  symmetry?: number[]
+}
+
+/**
+ * Places the joints, and first straightens the model into a symmetric pose where that is safe
+ * (pose/straighten.ts): a first rig finds the limbs, the mesh is bent into the symmetric pose
+ * with that rig's skin weights, and the joints are then placed again on the straightened model.
+ * The original is kept when the limbs could not be traced on it, or not on the straightened one.
+ */
+export async function placeStraightened (meshes: Mesh[], transform: ModelTransform, bodyType: BodyTypeId, onProgress?: ProgressFn): Promise<StraightPlaced> {
+  const original = placeJoints(meshes, transform, bodyType)
+  if (!STRAIGHTENABLE.includes(bodyType)) return { placed: original, straight: null, result: null, reason: 'not done for this body type' }
+  if (!original.traced) return { placed: original, straight: null, result: null, reason: 'the limbs could not be traced' }
+  let placed = original
+  let straight: Mesh[] | null = null
+  let first: StraightenResult | null = null
+  const symmetry: number[] = []
+  // Twice: parts fused to the body (stubby legs) follow their bones only partly the first time.
+  for (let pass = 0; pass < STRAIGHTEN_PASSES; pass++) {
+    const label = pass === 0 ? 'Reading the pose…' : 'Checking the pose…'
+    onProgress?.(pass / STRAIGHTEN_PASSES, label)
+    const rigged = await rigAndSkin(placed.baked, placed.collision, bodyType, placed.markers, (f) => onProgress?.((pass + f * 0.9) / STRAIGHTEN_PASSES, label))
+    let allowEven = true
+    let accepted: { mesh: Mesh[], placed: Placed } | null = null
+    let result: StraightenResult
+    for (;;) {
+      result = straightenSafely(placed.baked, rigged.rig, rigged.skins, allowEven)
+      if (pass === 0 && (first === null || result.meshes !== null)) first = result
+      if (result.meshes === null) break
+      const centered = { ...IDENTITY_TRANSFORM, offset: centeringOffset(result.meshes, IDENTITY_TRANSFORM) }
+      const next = bakeTransform(result.meshes, centered)
+      const again = placeJoints(next, IDENTITY_TRANSFORM, bodyType)
+      // Evening out is kept only when the model really became more symmetric; a T-pose without it.
+      const before = mirrorSymmetry(placed.collision.welded.positions, COARSE)
+      const after = mirrorSymmetry(again.collision.welded.positions, COARSE)
+      symmetry.push(before, after)
+      if (result.evened && after < before + 0.005) {
+        if (allowEven && result.tpose) { allowEven = false; continue }
+        if (pass === 0) first = { ...result, meshes: null, reason: 'straightening did not make the model more symmetric' }
+        break
+      }
+      if (!again.traced) {
+        if (pass === 0) first = { ...result, meshes: null, reason: 'the limbs could not be traced on the straightened model' }
+        break
+      }
+      accepted = { mesh: next, placed: again }
+      break
+    }
+    if (accepted === null) break
+    placed = accepted.placed; straight = accepted.mesh
+  }
+  onProgress?.(1, straight !== null ? 'Straightened' : 'Pose kept')
+  return { placed, straight, result: first, reason: straight === null ? first?.reason : undefined, symmetry }
+}
+
+/** Straightening rounds (each one rigs the model once more). */
+export const STRAIGHTEN_PASSES = 2

@@ -51,6 +51,19 @@ every push and publishes them to that release.
     Each dot has its name next to it ("Left elbow", "Front-right knee"; *left* is the character's own
     left). Where names would overlap, some hide until you zoom in or point at the dot. **Names** in the view
     toolbar turns them off.
+* **Pose.** For humanoids, two-legged creatures, four-legged animals and dragons, the rigger first
+  reads the pose: it rigs the model once, then compares the left and right limbs and the arms with a
+  T-pose. Then it **straightens** the model and rigs it again in the new pose:
+  * a humanoid's arms are raised to a **T-pose** (when they are arms that hang free of the body);
+  * a model that is **not symmetric** (one leg forward, one arm lower) has its left and right limbs
+    turned to meet in the middle, the body is turned straight up, and the feet are put back on the floor.
+    This is kept only if the model really becomes more symmetric.
+
+  The **Pose** section says what was done, or why the model was kept as it is (it was already
+  symmetric, the arms are pressed into the body, the left and right limbs don't look like a pair, or
+  bending would tear the model). **Use the original pose** rigs the model as it came. The saved file is
+  the straightened model. On a model that is already symmetric, the left and right joints are also
+  mirrored onto each other, so the rig comes out symmetric.
 * **Save.** Pick a file format and click **Save as …** to get the normal Windows *Save as*
   dialog. **Save all to folder…** saves every rigged character into a folder you choose. After saving,
   *Show in folder* opens Explorer at the file.
@@ -181,6 +194,11 @@ lit; a plain background helps the cut-out. If the result has a defect, try anoth
 
 **Honest limits:**
 
+* The texture is finished in three steps. The side the photo doesn't show is copied from the mirrored
+  side that it does, where the model is symmetric. Parts the photo shows at a slant (for example the far
+  eye) are copied from the side it shows squarely. The colours are cleaned of speckle. Last, the seams of
+  the texture are levelled, so both sides of each seam have the same colour (on a test model the typical
+  colour jump across a seam went from 10.7 to 4.6).
 * The front of the texture comes from your photo, including any lighting and shadows in it (a photo
   with flat, even light gives the cleanest texture). The back and underside are invented by the paint
   model and can be blurrier or different from what you expect; they are colour-matched to the photo
@@ -222,6 +240,9 @@ horn, whatever the pose.
 * **Which end is the head:** for four-legged animals and dragons, the head is the thickest thing held up
   at either end (the skull is a big ball). A tail, crest or flame can be held higher, but it is thin. For
   others: toes point forward, an insect's abdomen is bigger than its head, a fish is wider at the head.
+* **Ears, leaves and horns are not arms.** The neck is the highest place where the trunk gets thin under
+  a much thicker head. Branches that leave the trunk above it grow from the head, so they are not taken
+  for arms. This also works for big-headed (chibi) characters, whose neck is low.
 * **The photo:** a model made with *Create from photo* is handed to the rigger with the direction the
   photo was taken from. The photo shows the creature's face, so the rigger never leaves it facing away
   from that camera. A side-on photo can't tell front from back, so there the shape decides.
@@ -245,6 +266,12 @@ Other honest limits:
 * The rigger does not look for eyes or a face in the photo: reliably finding a cartoon creature's face
   would need an image-understanding model. Only the photo's camera direction is used.
 * Very large meshes (over about 150k vertices) work, but skinning takes longer.
+* **Pose straightening** reads the pose from the 3D model. A model made from a photo is made in the
+  photo's pose, so that pose is what gets straightened. It bends the model with its first rig (dual-quaternion
+  skinning), so it is only as good as that rig. When the rig looks wrong (the left and right limbs point very
+  different ways) or bending would stretch the mesh too much, the model is kept as it is, and the panel says why.
+  Arms fused to the body (chibi characters) are not raised. Bent elbows and knees are not straightened, and
+  clothing bends with the body.
 
 ## Run from source
 
@@ -306,6 +333,7 @@ The app's FBX UVs match Blender's reading of the original GLB.
 src/core/detect     character type + facing detection (shape analysis)
 src/core/autorig    the one-click pipeline: orient → detect → place joints → rig → skin
 src/core/rig        body templates (joints + bones), rig builder, curve skeleton, joint placement
+src/core/pose       pose reading and straightening (T-pose, evening out left and right), mirror symmetry
 src/core/skin       bone-heat automatic weights (Web Worker)
 src/core/export     GLB / glTF ZIP export with validation, binary FBX writer, Mixamo naming
 src/core/import     model loading (GLB/GLTF/FBX/OBJ) and clean-up
