@@ -284,6 +284,8 @@ export function straightenMeshes (meshes: Mesh[], rig: RigData, skins: SkinData[
 
 /** An edge longer than this many times its old length, or shorter than its inverse, is torn. */
 export const TEAR = 1.8
+/** ...and changes length by more than this share of the model's size. */
+const TEAR_VISIBLE = 0.004
 /** A part of the body is left alone when this share of its edges (and at least TEAR_MIN) tear. */
 const TEAR_SHARE = 0.01
 const TEAR_MIN = 6
@@ -293,6 +295,14 @@ export function tears (before: Mesh[], after: Mesh[], rig: RigData, skins: SkinD
   const torn = new Map<string, number>(); const edges = new Map<string, number>()
   let total = 0; let count = 0
   const group = rig.bones.map(groupOf)
+  // A tear also has to be visible: tiny edges (raw scanned or generated meshes have many) can
+  // stretch a lot relative to their length while moving far less than a pixel.
+  const lo = [Infinity, Infinity, Infinity]; const hi = [-Infinity, -Infinity, -Infinity]
+  for (const m of before) {
+    const p = m.geometry.getAttribute('position')
+    for (let i = 0; i < p.count; i++) for (let k = 0; k < 3; k++) { const x = p.getComponent(i, k); if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x }
+  }
+  const visible = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * TEAR_VISIBLE
   before.forEach((m, mi) => {
     const a = m.geometry.getAttribute('position'); const b = after[mi].geometry.getAttribute('position')
     const index = m.geometry.getIndex()
@@ -310,10 +320,11 @@ export function tears (before: Mesh[], after: Mesh[], rig: RigData, skins: SkinD
         if (i > j) continue // each edge once (from either of its two triangles)
         const l0 = len(a, i, j)
         if (l0 < 1e-9) continue
-        const r = len(b, i, j) / l0
+        const l1 = len(b, i, j)
+        const r = l1 / l0
         const g = main(i)
         edges.set(g, (edges.get(g) ?? 0) + 1); count++
-        if (r > TEAR || r < 1 / TEAR) {
+        if ((r > TEAR || r < 1 / TEAR) && Math.abs(l1 - l0) > visible) {
           const gj = main(j)
           torn.set(g, (torn.get(g) ?? 0) + 1)
           if (gj !== g) torn.set(gj, (torn.get(gj) ?? 0) + 1)

@@ -270,6 +270,8 @@ Other honest limits:
   photo's pose, so that pose is what gets straightened. It bends the model with its first rig (dual-quaternion
   skinning), so it is only as good as that rig. When the rig looks wrong (the left and right limbs point very
   different ways) or bending would stretch the mesh too much, the model is kept as it is, and the panel says why.
+  For big meshes (over 20,000 vertices) the pose is read with quicker weights computed on a simplified
+  copy, so it adds seconds rather than minutes; the final rig is always skinned on the full mesh.
   Arms fused to the body (chibi characters) are not raised. Bent elbows and knees are not straightened, and
   clothing bends with the body.
 

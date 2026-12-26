@@ -9,6 +9,7 @@ import type { BodyHints } from '../rig/anatomy'
 import { buildRig } from '../rig/RigBuilder'
 import type { SkinData } from '../rig/creature'
 import { computeSkinAsync, skinRequestFromMeshes } from '../skin/skinClient'
+import { proxySkin } from '../skin/proxySkin'
 import { detectCharacter, type Detection } from '../detect/detect'
 import { COARSE, mirrorSymmetry, straightenSafely, type StraightenResult } from '../pose/straighten'
 
@@ -75,11 +76,14 @@ export interface Rigged {
 }
 
 /** Builds the skeleton from joint positions and skins the (already oriented) meshes to it. */
-export async function rigAndSkin (baked: Mesh[], collision: CollisionMesh, bodyType: BodyTypeId, markers: MarkerPositions, onProgress?: ProgressFn): Promise<Rigged> {
+export async function rigAndSkin (baked: Mesh[], collision: CollisionMesh, bodyType: BodyTypeId, markers: MarkerPositions, onProgress?: ProgressFn, quick = false): Promise<Rigged> {
   const t0 = performance.now()
   const rig = buildRig(getTemplate(bodyType), markers, { size: collision.diag, collision })
   onProgress?.(0.05, 'Skeleton built')
-  const res = await computeSkinAsync(skinRequestFromMeshes(baked, rig), (f, label) => onProgress?.(0.05 + f * 0.95, label))
+  const progress = (f: number, label: string): void => onProgress?.(0.05 + f * 0.95, label)
+  const req = skinRequestFromMeshes(baked, rig)
+  // Quick: big meshes are skinned through a simplified copy (only for reading the pose).
+  const res = quick ? await proxySkin(req, async r => await computeSkinAsync(r, progress)) : await computeSkinAsync(req, progress)
   const vertices = baked.reduce((a, m) => a + m.geometry.getAttribute('position').count, 0)
   return { rig, skins: res.perMesh, stats: { bones: rig.bones.length, vertices, ms: performance.now() - t0, invisible: res.stats.invisibleVertices } }
 }
@@ -117,7 +121,7 @@ export async function placeStraightened (meshes: Mesh[], transform: ModelTransfo
   for (let pass = 0; pass < STRAIGHTEN_PASSES; pass++) {
     const label = pass === 0 ? 'Reading the pose…' : 'Checking the pose…'
     onProgress?.(pass / STRAIGHTEN_PASSES, label)
-    const rigged = await rigAndSkin(placed.baked, placed.collision, bodyType, placed.markers, (f) => onProgress?.((pass + f * 0.9) / STRAIGHTEN_PASSES, label))
+    const rigged = await rigAndSkin(placed.baked, placed.collision, bodyType, placed.markers, (f) => onProgress?.((pass + f * 0.9) / STRAIGHTEN_PASSES, label), true)
     let allowEven = true
     let accepted: { mesh: Mesh[], placed: Placed } | null = null
     let result: StraightenResult
