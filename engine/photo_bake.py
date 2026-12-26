@@ -518,16 +518,19 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
 # Mirror (mirror_hidden_side): the side of the model the photo does not show is painted only from
 # the generated views, which often invent blotches and stray marks there. Creatures are left-right
 # symmetric, so it takes the colours of the matching point on the photo's side instead.
-MIRROR_SEEN = (0.30, 0.65)    # photo camera's cosine on a texel: not seen at or below, fully seen above
+# Photo camera's cosine on a texel. Hidden (takes its mirror image's colours) at or below the first,
+# kept above the second: only what the photo can't see is replaced (84 to 70 degrees of slant), so the
+# edge of the mirrored part runs along the outline and not through the far eye of a three-quarter photo.
+MIRROR_HIDDEN = (0.10, 0.35)
+# Colours are only copied from where the photo sees the surface well: not from at or below the first,
+# fully above the second.
+MIRROR_SEEN = (0.30, 0.65)
 MIRROR_MATCH = 0.01           # a mirrored point must be this close to the surface (share of the model's size)
 MIRROR_MIN_SYMMETRIC = 0.6    # share of the surface that must be mirror-symmetric to mirror at all
 MIRROR_NORMAL = 0.5           # the mirrored surface must face the same way (dot of normals)
-# Where the photo sees both sides, but one much more squarely (a three-quarter photo: the far eye is
-# squashed into a few pixels), the far side also takes the near side's colours, so both eyes match.
-# Only where the surface mirrors closely (normals within about 25 degrees), and in proportion to how
-# much more squarely the near side is seen (camera cosines MIRROR_BETTER apart: none to all).
-MIRROR_BETTER = (0.08, 0.30)
-MIRROR_BETTER_NORMAL = 0.9
+# What the photo clearly shows is never painted over, also not to make a slanted far side match the
+# near one: painted faces and markings are rarely exactly symmetric on the model, so that puts half a
+# second eye beside the first and cuts markings off (selftest.py checks this).
 
 
 def _texel_features(render, per_vertex):
@@ -592,13 +595,14 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     # Close pinholes the projection leaves (a texel between two picture pixels).
     square = torch.nn.functional.max_pool2d(torch.clamp(cos[..., 0], 0, 1)[None, None], 3, 1, 1)[0, 0]
     seen = torch.clamp((square - MIRROR_SEEN[0]) / (MIRROR_SEEN[1] - MIRROR_SEEN[0]), 0, 1)
+    shown = torch.clamp((square - MIRROR_HIDDEN[0]) / (MIRROR_HIDDEN[1] - MIRROR_HIDDEN[0]), 0, 1)
 
     cov = covered.cpu().numpy()
     P = pos.cpu().numpy()[cov].astype(np.float64)
     N = nrm.cpu().numpy()[cov].astype(np.float64)
     N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-8)
-    S = seen.cpu().numpy()[cov]
-    Q = square.cpu().numpy()[cov]
+    S = seen.cpu().numpy()[cov]  # as a source of colours
+    K = shown.cpu().numpy()[cov]  # as a place that keeps its own
     if len(P) < 1000:
         info["mirrored"] = 0.0
         return texture, mask, info
@@ -633,12 +637,8 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     chosen = src_index[idx[rows, pick]]
     near = dist[rows, pick] / size
     close = np.clip(2 - 2 * near / MIRROR_MATCH, 0, 1) * ok
-    # Mirror in proportion to how much better the mirrored point is seen than the texel itself ...
-    w = close * np.clip(S[chosen] - S[targets], 0, 1)
-    # ... and, where both are seen, how much more squarely (both eyes of a three-quarter photo).
-    better = np.clip((Q[chosen] - Q[targets] - MIRROR_BETTER[0]) / (MIRROR_BETTER[1] - MIRROR_BETTER[0]), 0, 1)
-    better *= (agree[rows, pick] >= MIRROR_BETTER_NORMAL) * S[chosen]
-    w = np.maximum(w, close * better)
+    # As far as the mirrored point is seen well and the texel itself is hidden.
+    w = np.minimum(close, S[chosen]) * (1 - K[targets])
     keep = w > 1e-3
     targets, chosen, w = targets[keep], chosen[keep], w[keep]
 
@@ -650,12 +650,10 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     flat[t_idx] = flat[t_idx] * (1 - wt) + flat[s_idx] * wt
     new_mask = mask.reshape(-1).clone()
     new_mask[t_idx[wt[:, 0] > 0.5]] = True
-    hidden = float((S < 0.5).mean())
-    info["mirrored"] = round(float(((w > 0.5) & (S[targets] < 0.5)).sum()) / max(1, int((S < 0.5).sum())), 3)
-    info["evened"] = round(float(((w > 0.5) & (S[targets] >= 0.5)).sum()) / max(1, len(S)), 3)
+    hidden = float((K < 0.5).mean())
+    info["mirrored"] = round(float(((w > 0.5) & (K[targets] < 0.5)).sum()) / max(1, int((K < 0.5).sum())), 3)
     log(f"hidden side mirrored from the photo's side: {info['mirrored']:.0%} of the {hidden:.0%} of the model the "
-        f"photo does not see (model mirror-symmetric on {symmetric:.0%}); {info['evened']:.0%} of the model, seen "
-        "at a slant, took the colours of its squarely seen mirror side")
+        f"photo does not see (model mirror-symmetric on {symmetric:.0%})")
     return flat.reshape(texture.shape), new_mask.reshape(mask.shape), info
 
 

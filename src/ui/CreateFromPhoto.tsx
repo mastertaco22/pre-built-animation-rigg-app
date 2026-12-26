@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  acceptLicense, cancel, choosePhoto, describePhotoUse, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, generate,
+  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, generate,
   installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setOptions, setPrep, useCreate
 } from '../state/create'
 import { TouchUp } from './TouchUp'
@@ -231,7 +231,7 @@ function Workbench () {
       <div className="create-card">
         <h2>3. Result</h2>
         {s.result === null
-          ? <p className="hint">The finished model appears here. Then rig it, or save it as it is.</p>
+          ? <p className="hint">The finished model appears here, in a symmetrical pose. Then rig it or save it.</p>
           : <Result />}
       </div>
     </div>
@@ -248,8 +248,15 @@ function Result (): ReactElement {
         <dt>Vertices</dt><dd>{r.stats.vertices.toLocaleString()}</dd>
         <dt>Texture</dt><dd data-testid="photo-use">{r.stats.textured ? describePhotoUse(r.stats.photo) : 'none'}</dd>
         <dt>Time</dt><dd>{formatSeconds(r.stats.seconds)} <em>(shape {t.shape ?? 0} s{t.texture !== undefined ? `, texture ${t.texture} s` : ''})</em></dd>
+        <dt>Pose</dt><dd data-testid="create-pose">{describePose(r)}</dd>
         {r.stats.peakMB !== null && <><dt>GPU memory</dt><dd>{(r.stats.peakMB / 1024).toFixed(1)} GB peak</dd></>}
       </dl>
+      {r.posed !== null && (
+        <label className="check" title="Rig and save the model exactly as it was generated, in the pose of the photo.">
+          <input type="checkbox" checked={r.keepPose} onChange={e => setKeepPhotoPose(e.target.checked)} data-testid="keep-photo-pose" />
+          Keep the photo's pose instead
+        </label>
+      )}
       <button className="btn primary big" onClick={() => { void rigResult() }} data-testid="rig-result">Open in the rigger</button>
       <button className="btn big" onClick={() => { void saveResult() }} data-testid="save-result">Save model (GLB)…</button>
       <p className="hint">“Open in the rigger” adds it to your characters; with “Rig automatically” on it gets a skeleton straight away.</p>

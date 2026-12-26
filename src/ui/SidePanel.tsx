@@ -84,11 +84,13 @@ function PoseSection ({ item }: { item: Item }) {
   return (
     <Section
       title="Pose"
-      right={<span className={`badge ${p.straightened ? 'high' : 'manual'}`} data-testid="pose-badge">{p.straightened ? 'Straightened' : 'As made'}</span>}
+      right={<span className={`badge ${p.straightened || p.created === true ? 'high' : 'manual'}`} data-testid="pose-badge">{p.straightened ? 'Straightened' : p.created === true ? 'Symmetrical' : 'As made'}</span>}
     >
       {p.straightened
         ? <p className="hint" data-testid="pose-text">{what}, then the model was rigged again in that pose. The saved model is the straightened one.</p>
-        : <p className="hint" data-testid="pose-text">Kept as made: {p.reason ?? 'nothing to straighten'}.</p>}
+        : p.created === true
+          ? <p className="hint" data-testid="pose-text">The model was put in a symmetrical pose when it was created.</p>
+          : <p className="hint" data-testid="pose-text">Kept as made: {p.reason ?? 'nothing to straighten'}.</p>}
       {p.straightened && <button className="btn" disabled={busy} onClick={() => setKeepPose(item.id, true)} data-testid="keep-pose">Use the original pose</button>}
       {item.keepPose && <button className="btn" disabled={busy} onClick={() => setKeepPose(item.id, false)} data-testid="straighten-pose">Straighten the pose</button>}
     </Section>

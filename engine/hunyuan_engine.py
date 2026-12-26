@@ -381,7 +381,10 @@ def photo_paint_class():
                 self.bake_info.update(mirror_info)
                 print(f"[texture] mirroring took {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
+            # uv_inpaint flips the renderer's mesh in place when it runs on the CPU: put it back after.
+            vtx = self.render.vtx_pos.clone(), self.render.vtx_uv.clone()
             filled = np.asarray(self.render.uv_inpaint(texture, mask_np))
+            self.render.vtx_pos, self.render.vtx_uv = vtx
             if self.clean_colors:
                 t0 = time.time()
                 filled = photo_bake.clean_texture(filled)

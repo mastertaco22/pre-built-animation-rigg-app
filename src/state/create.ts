@@ -2,6 +2,7 @@
 // (electron/engine.cjs). In a plain browser there is no engine and the mode explains that.
 import { create } from 'zustand'
 import { desktop, importFiles, toast } from './app'
+import { symmetricModel, type SymmetricPose } from '../core/pose/symmetricModel'
 
 export interface EngineResult<T> { ok: boolean, value?: T, code?: string, error?: string }
 
@@ -102,6 +103,19 @@ export const DETAIL_PRESETS = [
   { faces: 20000, label: 'High (20,000)' }
 ] as const
 
+export interface CreateResult {
+  name: string
+  /** The model as generated, in the photo's pose. */
+  original: Uint8Array
+  /** The model in a symmetric pose (core/pose/symmetricModel.ts); null when that failed. */
+  posed: { glb: Uint8Array, pose: SymmetricPose } | null
+  /** Why there is no symmetric version. */
+  poseError?: string
+  /** The user asked for the photo's pose instead. */
+  keepPose: boolean
+  stats: GenerateStats
+}
+
 interface CreateState {
   mode: 'rig' | 'create'
   status: EngineStatus | null
@@ -132,7 +146,7 @@ interface CreateState {
   /** Paint the side the photo does not show from its mirror image (photo_bake.mirror_hidden_side). */
   mirrorHidden: boolean
   seed: number
-  result: { name: string, glb: Uint8Array, stats: GenerateStats } | null
+  result: CreateResult | null
   licenseAccepted: boolean
 }
 
@@ -290,9 +304,23 @@ export function baseName (photoName: string | null): string {
 export async function generate (): Promise<void> {
   if (engine === null || get().cutoutUrl === null) return
   const { faces, texture, textured, photoMatch, cleanColors, mirrorHidden, seed } = get()
-  const r = await runBusy('generate', () => engine.generate({ faces, texture, textured, photoMatch, cleanColors, mirrorHidden, seed }))
+  const name = baseName(get().photoName)
+  const r = await runBusy('generate', async () => {
+    const made = await engine.generate({ faces, texture, textured, photoMatch, cleanColors, mirrorHidden, seed })
+    if (!made.ok || made.value === undefined) return { ok: false, code: made.code, error: made.error }
+    const { glb, stats } = made.value
+    const result: CreateResult = { name, original: glb, posed: null, keepPose: false, stats }
+    try {
+      set({ progress: { message: 'Putting the model in a symmetrical pose…' } })
+      result.posed = await symmetricModel(glb, name, photoCamera(stats.photo), (_f, label) => set({ progress: { message: `Symmetrical pose: ${label}` } }))
+    } catch (e) {
+      // The generated model is still good: keep it, and say so.
+      result.poseError = e instanceof Error ? e.message : String(e)
+    }
+    return { ok: true, value: result }
+  })
   if (r !== null) {
-    set({ result: { name: baseName(get().photoName), glb: r.glb, stats: r.stats } })
+    set({ result: r })
     toast('success', 'Model created', `${r.stats.triangles.toLocaleString()} triangles in ${formatSeconds(r.stats.seconds)}`)
   }
 }
@@ -309,18 +337,42 @@ export function photoCamera (p: PhotoUse | undefined): [number, number, number] 
   return [-Math.sin(az), 0, Math.cos(az)]
 }
 
+/** The model to rig or save: in the symmetric pose, unless there is none or the user wants the photo's pose. */
+export function finishedModel (r: CreateResult): { glb: Uint8Array, camera: [number, number, number] } {
+  // The posed model is turned to face straight ahead (+Z).
+  return r.posed !== null && !r.keepPose ? { glb: r.posed.glb, camera: [0, 0, 1] } : { glb: r.original, camera: photoCamera(r.stats.photo) }
+}
+
+export function setKeepPhotoPose (keepPose: boolean): void {
+  const res = get().result
+  if (res !== null) set({ result: { ...res, keepPose } })
+}
+
+/** One line for the result card: how the pose was made symmetric. */
+export function describePose (r: CreateResult): string {
+  if (r.posed === null) return `as in the photo (making it symmetrical failed: ${r.poseError ?? 'unknown error'})`
+  if (r.keepPose) return 'as in the photo'
+  const { tpose, straightened, before, after, reason, shapeKept } = r.posed.pose
+  if (shapeKept && !straightened) return 'already symmetrical, kept as made'
+  const pct = (x: number): string => `${Math.round(x * 100)} %`
+  const how = tpose ? 'T-pose' : straightened ? 'limbs evened out' : 'left and right evened out'
+  const armless = !straightened && reason !== undefined && /arms|pair/.test(reason) ? `; no T-pose: ${reason}` : ''
+  return `${after >= 0.9 ? 'symmetrical' : 'partly symmetrical'}, ${how} (${pct(before)} → ${pct(after)} of the surface mirrors)${armless}`
+}
+
 /** Sends the generated model to the rigger (where "Rig automatically" picks it up). */
 export async function rigResult (): Promise<void> {
   const res = get().result
   if (res === null) return
   set({ mode: 'rig' })
-  await importFiles([new File([res.glb as Uint8Array<ArrayBuffer>], `${res.name}.glb`, { type: 'model/gltf-binary' })], { camera: photoCamera(res.stats.photo) })
+  const { glb, camera } = finishedModel(res)
+  await importFiles([new File([glb as Uint8Array<ArrayBuffer>], `${res.name}.glb`, { type: 'model/gltf-binary' })], { camera, posedAs: res.posed !== null && !res.keepPose ? res.posed.pose.bodyType : undefined })
 }
 
 export async function saveResult (): Promise<void> {
   const res = get().result
   if (res === null || desktop === null) return
-  const path = await desktop.saveFile(`${res.name}.glb`, res.glb, 'GLB model', ['glb'])
+  const path = await desktop.saveFile(`${res.name}.glb`, finishedModel(res).glb, 'GLB model', ['glb'])
   if (path !== null) toast('success', `Saved ${path.split(/[\\/]/).pop()}`, path, { path })
 }
 

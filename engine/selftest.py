@@ -251,6 +251,20 @@ def test_photo_bake() -> None:
     check(info.get("symmetric", 0) > 0.9 and green_share > 0.85,
           f"hidden side mirrored: green on {green_share:.0%} of the hidden side (was {hidden_before:.0%}), "
           f"model {info.get('symmetric', 0):.0%} symmetric")
+    # What the photo clearly shows is never painted over, also where it shows both sides of the
+    # creature (a three-quarter photo): a painted face is rarely exactly symmetric on the model, so
+    # copying one side over the other gives half a second eye beside the first.
+    noise = torch.tensor(np.random.default_rng(5).random((256, 256, 3)), dtype=torch.float32, device=pos.device)
+    changed, both_sides = 0.0, 1.0
+    for azim in (30, 60, 80):
+        _, cos_q, _ = render.back_project(np.ones((256, 256, 1), np.float32), 0, azim)
+        shown = (cos_q[..., 0] > photo_bake.MIRROR_HIDDEN[1]) & covered
+        left = float((pos[..., 1][shown] > 0).float().mean())
+        both_sides = min(both_sides, max(left, 1 - left))
+        out, _, _ = photo_bake.mirror_hidden_side(render, noise, mask, 0, azim)
+        changed = max(changed, float((out - noise)[shown].abs().max()))
+    check(changed == 0.0 and both_sides < 0.95,
+          f"mirroring leaves what the photo clearly shows as it is (largest change {changed:.3f})")
     # A lopsided rock (the hull of random points) has no mirror plane.
     rock = trimesh.convex.convex_hull(np.random.default_rng(3).normal(size=(14, 3)) * [1.0, 0.6, 0.8])
     rock = rock.subdivide().subdivide()

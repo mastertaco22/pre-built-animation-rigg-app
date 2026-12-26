@@ -150,7 +150,7 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    often invent blotches and stray marks there (a red patch where the eye should be). Creatures are
    left-right symmetric, so the app finds the model's mirror plane (the vertical plane the surface is
    most symmetric about; a model less than 60 % symmetric within 1 % of its size is left alone) and
-   paints each hidden texel with the colour of its mirror image on the side the photo sees, where that
+   paints each texel the photo can't see with the colour of its mirror image on the side the photo sees, where that
    mirror image lies on the surface and faces the same way. Parts that differ between the sides (a
    leg in another pose) keep their own colours; the back, belly and other parts with no mirror image
    on the photo's side are unchanged. Marks that are in the photo itself, such as a light reflection,
@@ -160,6 +160,15 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    photo's shading become clean colour regions while edges, eyes and highlights stay sharp; then
    colours are made 25 % more saturated. This is the flatter "game-art" look; turn it off for the raw
    bake.
+
+8. **A symmetrical pose.** The model is generated in the pose of the photo. When it is finished (the texture
+   included), the app puts it in a symmetrical pose, and that is the model you save or rig: first the limbs
+   are straightened as described under *Pose* above (T-pose for a humanoid with free arms), then the whole
+   shape is evened out so that left and right match, which also works on bodies without a usable skeleton
+   (a mushroom, arms grown into the body). The texture moves with the surface. Things on one side only (a feather,
+   something in one hand) stay on their side. A model that already stands symmetrically keeps its shape, and
+   an evened-out shape is only used if no parts merged (two legs into one). The result card shows how much of the surface mirrors onto itself
+   before and after; **Keep the photo's pose instead** gives you the model exactly as generated.
 
 **What you need:** Windows 10/11, an NVIDIA graphics card with at least 6 GB of memory and driver 560 or
 newer, 16 GB of system memory or more, about 25 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
@@ -195,8 +204,7 @@ lit; a plain background helps the cut-out. If the result has a defect, try anoth
 **Honest limits:**
 
 * The texture is finished in three steps. The side the photo doesn't show is copied from the mirrored
-  side that it does, where the model is symmetric. Parts the photo shows at a slant (for example the far
-  eye) are copied from the side it shows squarely. The colours are cleaned of speckle. Last, the seams of
+  side that it does, where the model is symmetric; what the photo clearly shows is never painted over. The colours are cleaned of speckle. Last, the seams of
   the texture are levelled, so both sides of each seam have the same colour (on a test model the typical
   colour jump across a seam went from 10.7 to 4.6).
 * The front of the texture comes from your photo, including any lighting and shadows in it (a photo
@@ -272,7 +280,7 @@ Other honest limits:
   different ways) or bending would stretch the mesh too much, the model is kept as it is, and the panel says why.
   For big meshes (over 20,000 vertices) the pose is read with quicker weights computed on a simplified
   copy, so it adds seconds rather than minutes; the final rig is always skinned on the full mesh.
-  Arms fused to the body (chibi characters) are not raised. Bent elbows and knees are not straightened, and
+  Arms fused to the body (chibi characters) are not raised (a model made from a photo still gets matching sides). Bent elbows and knees are not straightened, and
   clothing bends with the body.
 
 ## Run from source
@@ -335,7 +343,7 @@ The app's FBX UVs match Blender's reading of the original GLB.
 src/core/detect     character type + facing detection (shape analysis)
 src/core/autorig    the one-click pipeline: orient → detect → place joints → rig → skin
 src/core/rig        body templates (joints + bones), rig builder, curve skeleton, joint placement
-src/core/pose       pose reading and straightening (T-pose, evening out left and right), mirror symmetry
+src/core/pose       pose reading and straightening (T-pose, evening out left and right), symmetric shape, mirror symmetry
 src/core/skin       bone-heat automatic weights (Web Worker)
 src/core/export     GLB / glTF ZIP export with validation, binary FBX writer, Mixamo naming
 src/core/import     model loading (GLB/GLTF/FBX/OBJ) and clean-up

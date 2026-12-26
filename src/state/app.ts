@@ -46,10 +46,14 @@ export interface Item {
   pose: PoseInfo | null
   /** The user chose to keep the model's own pose (no straightening). */
   keepPose: boolean
+  /** Already put in a symmetric pose as this body type when it was created. */
+  posedAs?: BodyTypeId
 }
 
 /** What straightening did (pose/straighten.ts). */
 export interface PoseInfo {
+  /** The pose was made symmetric when the model was created from a photo. */
+  created?: boolean
   straightened: boolean
   tpose: boolean
   evened: boolean
@@ -262,6 +266,8 @@ export function groupModelFiles (files: File[]): File[][] {
 export interface ImportOptions {
   /** The model was made from a photo taken from this direction (model file axes). */
   camera?: [number, number, number]
+  /** The model was already put in a symmetric pose, as this body type (core/pose/symmetricModel.ts). */
+  posedAs?: BodyTypeId
 }
 
 export async function importFiles (files: File[], opts: ImportOptions = {}): Promise<void> {
@@ -272,7 +278,7 @@ export async function importFiles (files: File[], opts: ImportOptions = {}): Pro
     const item: Item = {
       id, name: group[0].name.replace(/\.[^.]+$/, ''), format: group[0].name.split('.').pop()!.toUpperCase(), vertices: 0, warnings: [],
       status: 'loading', progress: 0, label: 'Reading file…', bodyType: 'humanoid', typeLocked: false, detection: null,
-      transform: { rotation: [0, 0, 0], forwardYaw: 0, scale: 1, offset: [0, 0, 0] }, markers: {}, jointsEdited: false, stats: null, saved: null, pose: null, keepPose: false
+      transform: { rotation: [0, 0, 0], forwardYaw: 0, scale: 1, offset: [0, 0, 0] }, markers: {}, jointsEdited: false, stats: null, saved: null, pose: null, keepPose: false, posedAs: opts.posedAs
     }
     set(s => ({ items: [...s.items, item], activeId: s.activeId ?? id }))
     try {
@@ -289,8 +295,10 @@ export async function importFiles (files: File[], opts: ImportOptions = {}): Pro
       }
       patch(id, { name: model.name, vertices: model.stats.vertices, warnings, transform, status: 'needs-rig', label: '' })
       if (get().activeId === id) refreshDisplay(true)
-      if (get().autoRig) await autoRig(id)
-      else await detect(id, true)
+      // A model posed on creation already faces +Z: its facing is known, only its type is detected.
+      const orient = opts.posedAs === undefined
+      if (get().autoRig) await autoRig(id, orient)
+      else await detect(id, orient)
     } catch (e) {
       patch(id, { status: 'error', error: errorText(e), label: '' })
       toast('error', `Could not open ${group[0].name}`, errorText(e))
@@ -345,7 +353,11 @@ export async function rig (id: string, keepJoints = false): Promise<void> {
   try {
     if (h.baked === null || h.collision === null || !keepJoints) {
       let placed
-      if (item.keepPose) {
+      if (!item.keepPose && item.posedAs === item.bodyType) {
+        placed = placeJoints(h.model.meshes, item.transform, item.bodyType)
+        h.straight = null
+        patch(id, { pose: { straightened: false, tpose: false, evened: false, symmetry: null, created: true } })
+      } else if (item.keepPose) {
         placed = placeJoints(h.model.meshes, item.transform, item.bodyType)
         h.straight = null
         patch(id, { pose: { straightened: false, tpose: false, evened: false, symmetry: null, reason: 'you chose to keep the model\'s own pose' } })

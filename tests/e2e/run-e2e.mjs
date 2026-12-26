@@ -161,6 +161,64 @@ try {
   await page.click('[data-testid=mode-rig]')
   check(await page.locator('[data-testid=char-item]').count() === 4, 'switching back keeps the four characters')
 
+  // 12. Create from photo with a stand-in engine that returns a lopsided textured model (the human leaning
+  // aside with one leg forward): what is saved and rigged is symmetric.
+  const cp = await browser.newPage({ viewport: { width: 1280, height: 820 } })
+  cp.on('pageerror', e => errors.push(e.message))
+  await cp.addInitScript(() => {
+    localStorage.setItem('car.hunyuanLicenseAccepted', '1')
+    const status = { platform: 'win32', installed: true, installing: false, modelsPresent: true, gpu: { ok: true, reason: '', gpu: null }, ramGB: 16, freeGB: 100, sizesGB: { packages: 6, models: 9 }, nativeAvailable: true, engineDir: '', versions: { torch: '', hunyuan3d: '' } }
+    const bend = async () => {
+      const u = new Uint8Array(await (await fetch('/samples/human.glb')).arrayBuffer())
+      const dv = new DataView(u.buffer); const n = dv.getUint32(12, true)
+      const json = JSON.parse(new TextDecoder().decode(u.subarray(20, 20 + n)))
+      const done = new Set()
+      for (const p of json.meshes.flatMap(m => m.primitives)) {
+        const a = json.accessors[p.attributes.POSITION]; if (done.has(p.attributes.POSITION)) continue
+        done.add(p.attributes.POSITION)
+        const v = json.bufferViews[a.bufferView]; const at = 28 + n + (v.byteOffset ?? 0) + (a.byteOffset ?? 0); const step = v.byteStride ?? 12
+        const h = a.max[1] - a.min[1]
+        for (let i = 0; i < a.count; i++) {
+          const o = at + i * step; const x = dv.getFloat32(o, true); const y = (dv.getFloat32(o + 4, true) - a.min[1]) / h
+          dv.setFloat32(o, x + 0.2 * h * y * y, true)
+          if (x > 0) dv.setFloat32(o + 8, dv.getFloat32(o + 8, true) + 0.1 * h * (1 - y), true)
+        }
+      }
+      return u
+    }
+    window.saved = []
+    window.desktop = {
+      saveFile: async (name, data) => { window.saved.push(Array.from(data)); return 'C:/' + name },
+      engine: {
+        status: async () => ({ ok: true, value: status }),
+        cutout: async d => ({ ok: true, value: { png: d, source: d, coverage: 0.3, notes: [] } }),
+        generate: async () => ({ ok: true, value: { glb: await bend(), stats: { vertices: 1, triangles: 1, highTriangles: 1, textured: true, seconds: 1, times: {}, peakMB: null } } }),
+        onProgress: () => () => {}
+      }
+    }
+  })
+  await cp.goto(URL)
+  await cp.click('[data-testid=mode-create]')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await cp.setInputFiles('[data-testid=photo-input]', { name: 'photo.png', mimeType: 'image/png', buffer: png })
+  await cp.click('[data-testid=generate]:not([disabled])')
+  await cp.waitForSelector('[data-testid=create-result]', { timeout: 60000 })
+  const poseLine = await cp.textContent('[data-testid=create-pose]')
+  check(/^symmetrical/.test(poseLine ?? ''), `created model is put in a symmetrical pose (${poseLine})`)
+  await cp.screenshot({ path: join(outDir, '12-created.png') })
+  await cp.click('[data-testid=save-result]')
+  await cp.waitForFunction(() => window.saved.length === 1)
+  const created = new Uint8Array(await cp.evaluate(() => window.saved[0]))
+  const pr = await validator.validateBytes(created)
+  check(pr.issues.numErrors === 0 && (pr.info.resources ?? []).some(r => r.image !== undefined), `saved model is valid glTF with its texture (${pr.issues.numErrors} errors)`)
+  await cp.check('[data-testid=keep-photo-pose]')
+  check((await cp.textContent('[data-testid=create-pose]')) === 'as in the photo', 'the photo\'s own pose can be kept instead')
+  await cp.uncheck('[data-testid=keep-photo-pose]')
+  await cp.click('[data-testid=rig-result]')
+  await rigged(cp, 1)
+  check(await cp.textContent('[data-testid=pose-badge]') !== 'As made', `the rigger gets the symmetrical model (${await cp.textContent('[data-testid=pose-badge]')})`)
+  await cp.close()
+
   check(errors.length === 0, `no console errors${errors.length > 0 ? ': ' + errors.slice(0, 5).join(' | ') : ''}`)
   await browser.close()
 } catch (e) {
