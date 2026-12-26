@@ -201,6 +201,12 @@ def test_photo_bake() -> None:
     elev, azim, iou, _, _ = photo_bake.find_photo_view(render, shot)
     check(iou > 0.95, f"photo camera search: found elevation {elev:g}, azimuth {azim:g} "
                       f"(photo taken at 20, 40), outline overlap {iou:.3f}")
+    # The same photo, small (a 120-pixel screenshot): it must be placed at its own size.
+    small = cv2.resize(shot, (120, 120), interpolation=cv2.INTER_AREA)
+    small[..., 3] = np.where(small[..., 3] > 127, 255, 0)
+    elev, azim, iou, _, _ = photo_bake.find_photo_view(render, small)
+    check(iou > 0.9 and abs(azim - 40) <= 10, f"photo camera search, small photo (120 px): found elevation {elev:g}, "
+                                              f"azimuth {azim:g}, outline overlap {iou:.3f}")
 
     # Front or back: a box looks the same from 35 degrees and from 145; its colours do not. A photo
     # from 35 must be put at 35 (the wrong side repaints the whole model with the photo's colours).

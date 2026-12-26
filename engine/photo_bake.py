@@ -26,7 +26,7 @@ colour-matched model (the shape differs there), so a mismatched spike does not p
 """
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -49,11 +49,10 @@ MIN_AGREEMENT = 0.7
 # Above this mean colour difference (0..1 RGB) between the photo and the generated texture where both
 # see the model, they do not show the same parts: the photo is not used.
 MAX_COLOR_ERROR = 0.10
-# Camera choice by colours: a photo pixel "looks like" the model within this Lab Delta E; below MIN_LIKENESS
+# Camera choice by colours (photo_likeness, a colour correlation); below MIN_LIKENESS
 # the photo is not used (the camera is not certain, and the wrong one paints the wrong parts).
-LIKE_DE = 20.0
 QUICK_MIN_OVERLAP = 0.5  # quick (box) outline fit below which a view's colours are not compared
-MIN_LIKENESS = 0.45
+MIN_LIKENESS = 0.55
 # A per-colour correction larger than this (Lab Delta E) is shrunk to it: a texture should be
 # corrected towards the photo, never repainted by a bad match.
 MAX_COLOR_SHIFT = 25.0
@@ -151,12 +150,13 @@ def warp_photo(rgba: np.ndarray, m: np.ndarray, fit_size: int, res: int) -> Tupl
     return rgb, cover
 
 
-def _photo_alpha(rgba: np.ndarray) -> np.ndarray:
-    """The photo's coverage, shrunk so its longer side is about FIT pixels (fitting is done small)."""
+def _photo_alpha(rgba: np.ndarray) -> Tuple[np.ndarray, float]:
+    """The photo's coverage, shrunk so its longer side is about FIT pixels (fitting is done small),
+    and the factor it was shrunk by (1 for a photo that is already small)."""
     import cv2
 
     alpha = rgba[..., 3].astype(np.float32) / 255.0
-    k = FIT / max(alpha.shape)
+    k = min(1.0, FIT / max(alpha.shape))  # a photo smaller than FIT is used as it is (k = 1)
     if k < 1:
         alpha = cv2.resize(alpha, (max(1, round(alpha.shape[1] * k)), max(1, round(alpha.shape[0] * k))),
                            interpolation=cv2.INTER_AREA)
@@ -181,10 +181,11 @@ def align_photo(rgba: np.ndarray, sil: np.ndarray) -> Tuple[np.ndarray, np.ndarr
 
 def photo_likeness(rgba: np.ndarray, m: np.ndarray, reference: np.ndarray) -> float:
     """How much the photo, placed by `m` (photo-to-view at FIT size, full-size photo pixels), looks like
-    `reference` (the generated texture seen from the same camera, R x R x 3): the share of the photo
-    whose colour, slightly blurred and less the overall tint, is within LIKE_DE of the model's (Lab
-    Delta E). An outline alone
-    cannot tell a symmetric creature's front from its back, or left from right; the colours can."""
+    `reference` (the generated texture seen from the same camera, R x R x 3): the correlation of their
+    slightly blurred colours over the photo, averaged over Lab lightness and the two colour axes, so
+    an overall tint, brightness or saturation does not count. An outline alone cannot tell a
+    symmetric creature's front from its back, or left from right; where the crest, belly and face are
+    can. 1 is a perfect match; the wrong side of a creature scores about 0.5 or less."""
     import cv2
 
     res = reference.shape[0]
@@ -193,9 +194,12 @@ def photo_likeness(rgba: np.ndarray, m: np.ndarray, reference: np.ndarray) -> fl
     if inside.sum() < 64:
         return 0.0
     blur = lambda x: cv2.GaussianBlur(x, (0, 0), res / 128)
-    diff = _lab(blur(rgb)[inside]) - _lab(blur(reference)[inside])
-    diff -= np.median(diff, axis=0)  # an overall tint (the photo's lighting) is not a different part
-    return float((np.linalg.norm(diff, axis=1) < LIKE_DE).mean())
+    p, q = _lab(blur(rgb)[inside]), _lab(blur(reference)[inside])
+    corr = []
+    for c in range(3):
+        sp, sq = p[:, c].std(), q[:, c].std()
+        corr.append(0.0 if sp < 1e-3 or sq < 1e-3 else float(np.mean((p[:, c] - p[:, c].mean()) * (q[:, c] - q[:, c].mean())) / (sp * sq)))
+    return max(0.0, float(np.mean(corr)))
 
 
 def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
@@ -278,8 +282,8 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
     elev, azim = max(near, key=score)
     iou, m = fits[(elev, azim)]
     likeness = like(elev, azim)
-    log(f"photo camera: elevation {elev:g}, azimuth {azim:g} (outline overlap {iou:.2f}, colours alike on "
-        f"{likeness:.0%}" + ("" if texture is not None else ", no texture to compare") + ")")
+    log(f"photo camera: elevation {elev:g}, azimuth {azim:g} (outline overlap {iou:.2f}, colour match "
+        f"{likeness:.2f}" + ("" if texture is not None else ", no texture to compare") + ")")
     return elev, azim, iou, m @ to_full, likeness
 
 
@@ -400,9 +404,20 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
         tex_sum = tex * w if tex_sum is None else tex_sum + tex * w
         weight_sum = w if weight_sum is None else weight_sum + w
     generated = tex_sum / torch.clamp(weight_sum, min=1e-8)
-
     if photo_rgba is None:
         return generated, weight_sum > 1e-8, info
+    return add_photo(render, generated, weight_sum, photo_rgba, log)
+
+
+def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
+              log: Log = lambda _: None) -> Tuple["object", "object", Dict[str, Any]]:
+    """Steps 2-5 of bake(): finds the photo's camera, colour-matches `generated` (T x T x 3) to the
+    photo and projects the photo where it is trusted. `weight_sum` (T x T x 1) is how strongly the
+    generated views painted each texel."""
+    import cv2
+    import torch
+
+    info: Dict[str, Any] = {}
     res = render.default_resolution[0]
     original = generated
     p_elev, p_azim, iou, m, likeness = find_photo_view(render, photo_rgba, log, texture=generated)
@@ -417,7 +432,7 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
     if iou < MIN_OVERLAP_COLOR:
         return unused(f"outline overlap {iou:.2f} < {MIN_OVERLAP_COLOR}, the shape differs too much from the photo")
     if likeness < MIN_LIKENESS:
-        return unused(f"no view of the model looks like the photo (best {likeness:.0%} alike), "
+        return unused(f"no view of the model looks like the photo (best colour match {likeness:.2f} of 1), "
                       "so where the photo belongs is not certain")
     # Trim the cut-out's edge (about 1.5 % of the subject's size): it often keeps a halo of the old
     # background, which would be painted onto the model's outline.
