@@ -297,12 +297,24 @@ export async function generate (): Promise<void> {
   }
 }
 
+/**
+ * Direction from the generated model toward the camera that took the photo, in the model's
+ * axes. Hunyuan3D builds the shape as seen from the front (+Z); when the texture step matched
+ * the photo to a slightly different view, that view's azimuth is used (azimuth 90 = camera
+ * on -X, engine/photo_bake.py).
+ */
+export function photoCamera (p: PhotoUse | undefined): [number, number, number] {
+  const matched = p?.used === 'projected' || p?.used === 'colours'
+  const az = (matched ? p?.azimuth ?? 0 : 0) * Math.PI / 180
+  return [-Math.sin(az), 0, Math.cos(az)]
+}
+
 /** Sends the generated model to the rigger (where "Rig automatically" picks it up). */
 export async function rigResult (): Promise<void> {
   const res = get().result
   if (res === null) return
   set({ mode: 'rig' })
-  await importFiles([new File([res.glb as Uint8Array<ArrayBuffer>], `${res.name}.glb`, { type: 'model/gltf-binary' })])
+  await importFiles([new File([res.glb as Uint8Array<ArrayBuffer>], `${res.name}.glb`, { type: 'model/gltf-binary' })], { camera: photoCamera(res.stats.photo) })
 }
 
 export async function saveResult (): Promise<void> {

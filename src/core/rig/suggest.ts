@@ -6,6 +6,8 @@ import {
   ShapeProbe, refineAlongBody, refineBiped, refineBird, refineBlob, refineFins, refineHumanoid, refineMultiLeg,
   refineQuadrupedBody, refineWings
 } from './refine'
+import { curveSkeleton } from './curveSkeleton'
+import { readBiped, readHumanoid, readQuadruped, type BodyHints } from './anatomy'
 
 export interface Bounds { min: Vec3, max: Vec3 }
 
@@ -32,7 +34,7 @@ export function guessToPoint (guess: Vec3, b: Bounds): Vec3 {
  * quadruped from the lowest vertices), then re-centers markers inside the mesh.
  * The result is only a starting point: the user is expected to check and drag markers.
  */
-export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh): MarkerPositions {
+export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh, hints: BodyHints = {}): MarkerPositions {
   const pos = collision.welded.positions
   const b = boundsOf(pos)
   const out: MarkerPositions = {}
@@ -41,7 +43,18 @@ export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh
   const probe = new ShapeProbe(pos, b)
   const hw = (b.max[0] - b.min[0]) / 2
   const len = b.max[2] - b.min[2]
-  switch (template.id) {
+  // Limbs traced through the middle of the model (curveSkeleton.ts / anatomy.ts); the simpler
+  // shape guesses below are kept for bodies the skeleton cannot be read as.
+  let traced: Set<string> | null = null
+  if (['humanoid', 'biped', 'quadruped', 'dragon'].includes(template.id)) {
+    const body = template.id === 'dragon' ? bodyOnly(pos, collision.welded.triangles, b, Math.min(hw * 0.3, len * 0.2)) : null
+    const read = template.id === 'humanoid' ? readHumanoid : template.id === 'biped' ? readBiped : readQuadruped
+    traced = body !== null
+      ? read(curveSkeleton(body.pos, body.tri), body.pos, boundsOf(body.pos), out, hints)
+      : read(curveSkeleton(pos, collision.welded.triangles), pos, b, out, hints)
+  }
+  switch (traced !== null ? 'traced' : template.id) {
+    case 'traced': if (template.id === 'dragon') refineWings(out, probe); break
     case 'quadruped': refineQuadruped(out, pos, b); break
     case 'humanoid': refineHumanoid(out, probe); break
     case 'biped': refineBiped(out, probe); break
@@ -54,17 +67,32 @@ export function suggestMarkers (template: BodyTemplate, collision: CollisionMesh
     case 'blob': refineBlob(out, probe); break
   }
 
-  recenterMarkers(template, out, collision)
+  recenterMarkers(template, out, collision, traced ?? undefined)
   return out
 }
 
+/** Triangles of the middle of the body (a dragon without its spread wings). */
+function bodyOnly (pos: Float32Array, tri: Uint32Array, b: Bounds, halfWidth: number): { pos: Float32Array, tri: Uint32Array } | null {
+  const cx = (b.min[0] + b.max[0]) / 2
+  const keep: number[] = []
+  for (let t = 0; t < tri.length; t += 3) {
+    let ok = true
+    for (let k = 0; k < 3; k++) if (Math.abs(pos[tri[t + k] * 3] - cx) > halfWidth) ok = false
+    if (ok) keep.push(tri[t], tri[t + 1], tri[t + 2])
+  }
+  return keep.length >= 30 ? { pos, tri: new Uint32Array(keep) } : null
+}
+
 /** Moves markers inside the mesh along their snap axes (center markers onto the center plane). */
-export function recenterMarkers (template: BodyTemplate, out: MarkerPositions, collision: CollisionMesh): void {
+export function recenterMarkers (template: BodyTemplate, out: MarkerPositions, collision: CollisionMesh, traced?: Set<string>): void {
   const b = boundsOf(collision.welded.positions)
   for (const m of template.markers) {
     if (out[m.id] === undefined) continue
     let p = new Vector3(...out[m.id])
     if (m.side === 'C') p.x = (b.min[0] + b.max[0]) / 2
+    // Joints traced along the skeleton are already in the middle of their limb; snapping them
+    // along an axis could jump to a neighbouring leg.
+    if (traced?.has(m.id) === true) { out[m.id] = [p.x, p.y, p.z]; continue }
     const axes = m.snap ?? (m.side === 'C' ? ['y'] : [])
     for (const a of axes) {
       const axis: Vec3 = a === 'x' ? [1, 0, 0] : a === 'y' ? [0, 1, 0] : [0, 0, 1]
@@ -74,13 +102,26 @@ export function recenterMarkers (template: BodyTemplate, out: MarkerPositions, c
     }
     out[m.id] = [p.x, p.y, p.z]
   }
-  enforceSymmetry(template, out, (b.min[0] + b.max[0]) / 2)
+  enforceSymmetry(template, out, (b.min[0] + b.max[0]) / 2, traced)
 }
 
-/** Mirrors every left marker onto its right partner (x negated around the center plane). */
-export function enforceSymmetry (template: BodyTemplate, markers: MarkerPositions, centerX = 0): void {
+/**
+ * Mirrors every left marker onto its right partner (x negated around the center plane).
+ * Pairs that were both traced on the model itself are left as they are (a pose that is not
+ * symmetric, such as one arm raised); a side that was not found copies the other side.
+ */
+export function enforceSymmetry (template: BodyTemplate, markers: MarkerPositions, centerX = 0, traced?: Set<string>): void {
   for (const m of template.markers) {
     if (m.side === 'C') { markers[m.id] = [centerX, markers[m.id][1], markers[m.id][2]]; continue }
+    if (traced !== undefined && m.mirror !== undefined) {
+      const l = m.side === 'L' ? m.id : m.mirror; const r = m.side === 'L' ? m.mirror : m.id
+      if (traced.has(l) && traced.has(r)) continue
+      if (traced.has(r) && !traced.has(l) && m.side === 'R') {
+        const p = markers[m.id]
+        markers[m.mirror] = [2 * centerX - p[0], p[1], p[2]]
+        continue
+      }
+    }
     if (m.side === 'L' && m.mirror !== undefined && markers[m.id] !== undefined) {
       const p = markers[m.id]
       markers[m.mirror] = [2 * centerX - p[0], p[1], p[2]]

@@ -5,6 +5,7 @@ import { CollisionMesh } from '../util/CollisionMesh'
 import { getTemplate } from '../rig/templates'
 import type { BodyTypeId, MarkerPositions, RigData } from '../rig/types'
 import { suggestMarkers } from '../rig/suggest'
+import type { BodyHints } from '../rig/anatomy'
 import { buildRig } from '../rig/RigBuilder'
 import type { SkinData } from '../rig/creature'
 import { computeSkinAsync, skinRequestFromMeshes } from '../skin/skinClient'
@@ -42,8 +43,8 @@ export interface Oriented {
  * Detects the character. With `orient` the facing is also detected (the model's current
  * rotation must make it stand upright); without it, the given facing is kept.
  */
-export function detectAndOrient (meshes: Mesh[], transform: ModelTransform, orient = true): Oriented {
-  const detection = detectCharacter(meshes, transform, { orient })
+export function detectAndOrient (meshes: Mesh[], transform: ModelTransform, orient = true, camera?: [number, number, number]): Oriented {
+  const detection = detectCharacter(meshes, transform, { orient, camera })
   const t: ModelTransform = { ...transform, forwardYaw: detection.forwardYaw }
   t.offset = centeringOffset(meshes, t)
   return { transform: t, detection }
@@ -56,10 +57,10 @@ export interface Placed {
 }
 
 /** Bakes the orientation and places the joints for a body type. */
-export function placeJoints (meshes: Mesh[], transform: ModelTransform, bodyType: BodyTypeId): Placed {
+export function placeJoints (meshes: Mesh[], transform: ModelTransform, bodyType: BodyTypeId, hints: BodyHints = {}): Placed {
   const baked = bakeTransform(meshes, transform)
   const collision = new CollisionMesh(baked)
-  const markers = suggestMarkers(getTemplate(bodyType), collision)
+  const markers = suggestMarkers(getTemplate(bodyType), collision, hints)
   return { baked, collision, markers }
 }
 

@@ -1,9 +1,12 @@
-import type { Mesh } from 'three'
+import { Euler, MathUtils, Quaternion, Vector3, type Mesh } from 'three'
 import type { BodyTypeId } from '../rig/types'
 import type { ModelTransform } from '../types'
 import { bakeTransform, centeringOffset } from '../import/prepareModel'
 import { weldMeshes } from '../util/weld'
 import { sampleSurface, sliceBlobs, endStats, mirrorError, type Blob2D, type SurfaceSample } from './shape'
+import { curveSkeleton, type CurveSkeleton } from '../rig/curveSkeleton'
+import { countLegs, type Foot, type LegCount } from '../rig/anatomy'
+import { boundsOf } from '../rig/suggest'
 
 /**
  * Automatic character detection: which kind of creature a model is, and which way it faces.
@@ -89,12 +92,17 @@ function spread (xs: number[]): number {
 
 interface Classified { bodyType: BodyTypeId, legs: number, confidence: 'high' | 'medium', reasons: string[] }
 
-function classify (s: SurfaceSample): Classified {
+function classify (s: SurfaceSample, count: LegCount | null): Classified {
   const h = s.max[1] - s.min[1]
   const w = s.max[0] - s.min[0]
   const l = s.max[2] - s.min[2]
   const c = countColumns(s)
-  const legs = modeCount(c.fine.slice(1, 6))
+  // Legs standing on the ground, from the skeleton when it finds at least two; the slice
+  // columns count anything hanging low (a big fist, a tree's leaves) as a leg too.
+  // Six or more separate ground contacts: an insect or spider (their legs slope outward, so
+  // the slices count them better).
+  const columns = modeCount(c.fine.slice(1, 6))
+  const legs = count !== null && count.contacts < 6 && count.legs >= 2 ? Math.min(count.legs, 8) : columns
   const steady = c.fine.slice(1, 6).filter(x => x === legs).length >= 3
   const maxLegs = Math.max(...c.fine)
   const coarseMax = Math.max(...c.coarse)
@@ -102,7 +110,7 @@ function classify (s: SurfaceSample): Classified {
   const conf = (ok: boolean): 'high' | 'medium' => (ok && steady ? 'high' : 'medium')
   const long = Math.max(l, w) / h
 
-  if (coarseMax === 0 || legs <= 1) {
+  if ((coarseMax === 0 && (count === null || count.legs < 2)) || legs <= 1) {
     // No legs: a snake, a fish or a blob.
     if (long > 6 || h < 0.15 * Math.max(l, w)) {
       reasons.push('no legs', 'long, thin body')
@@ -115,7 +123,7 @@ function classify (s: SurfaceSample): Classified {
     reasons.push('no legs', 'streamlined body longer than it is tall')
     return { bodyType: 'fish', legs: 0, confidence: 'medium', reasons }
   }
-  if (maxLegs >= 7) {
+  if (maxLegs >= 7 && (count === null || count.contacts >= 6 || count.legs < 2)) {
     reasons.push(`${maxLegs} legs`)
     return { bodyType: 'spider', legs: 8, confidence: conf(maxLegs === 8), reasons }
   }
@@ -146,12 +154,13 @@ function classify (s: SurfaceSample): Classified {
 }
 
 /** True when the body's long axis runs along X instead of Z (the model is turned sideways). */
-function sideways (s: SurfaceSample, body: BodyTypeId, legBlobs: Blob2D[]): boolean {
+function sideways (s: SurfaceSample, body: BodyTypeId, legBlobs: Blob2D[], feet: Foot[] | null): boolean {
   const w = s.max[0] - s.min[0]
   const l = s.max[2] - s.min[2]
   if (body === 'blob') return false
   if (body === 'humanoid' || body === 'biped' || body === 'bird') {
     // Feet stand side by side across the body.
+    if (feet !== null && feet.length === 2) return Math.abs(feet[0].p[2] - feet[1].p[2]) > Math.abs(feet[0].p[0] - feet[1].p[0])
     if (legBlobs.length === 2) return Math.abs(legBlobs[0].cz - legBlobs[1].cz) > Math.abs(legBlobs[0].cx - legBlobs[1].cx)
     return false
   }
@@ -218,9 +227,14 @@ export interface DetectOptions {
   samples?: number
   /** false: keep the given facing and only detect the body type (default true). */
   orient?: boolean
+  /**
+   * Direction from the model toward the camera of the photo it was made from, in the model
+   * file's own axes. The photo shows the creature's face, so it never faces away from it.
+   */
+  camera?: [number, number, number]
 }
 
-function sampleFor (meshes: Mesh[], t: ModelTransform, n: number): SurfaceSample {
+function weldedFor (meshes: Mesh[], t: ModelTransform): { positions: Float32Array, triangles: Uint32Array } {
   const t2: ModelTransform = { ...t }
   t2.offset = centeringOffset(meshes, t2)
   const baked = bakeTransform(meshes, t2)
@@ -229,7 +243,57 @@ function sampleFor (meshes: Mesh[], t: ModelTransform, n: number): SurfaceSample
     index: m.geometry.index !== null ? (m.geometry.index.array as ArrayLike<number>) : null
   })))
   baked.forEach(m => m.geometry.dispose())
+  return welded
+}
+
+function sampleFor (meshes: Mesh[], t: ModelTransform, n: number): SurfaceSample {
+  const welded = weldedFor(meshes, t)
   return sampleSurface(welded.positions, welded.triangles, n)
+}
+
+interface Traced { count: LegCount, sk: CurveSkeleton }
+
+/** Legs found on the skeleton (null when the model is too small or odd to trace). */
+function skeletonLegs (meshes: Mesh[], t: ModelTransform): Traced | null {
+  try {
+    const w = weldedFor(meshes, t)
+    if (w.triangles.length < 30) return null
+    const sk = curveSkeleton(w.positions, w.triangles)
+    return { count: countLegs(sk, w.positions, boundsOf(w.positions)), sk }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Which end of a four-legged body is the head, read from the traced skeleton: the head is
+ * the thickest thing held up at either end (the skull is a big ball). A tail, a crest or a
+ * flame can be held higher, but it is thin; the rump and legs are low. `dir` is a horizontal
+ * direction; true means the head is at its end, null when the difference is not clear.
+ */
+function headAlong (sk: CurveSkeleton, dir: [number, number]): boolean | null {
+  const t = (p: [number, number, number]): number => p[0] * dir[0] + p[2] * dir[1]
+  const all = sk.nodes.map(n => t(n.p))
+  const lo = Math.min(...all); const hi = Math.max(...all)
+  const len = hi - lo
+  let ground = Infinity; let top = -Infinity
+  for (const n of sk.nodes) { ground = Math.min(ground, n.p[1]); top = Math.max(top, n.p[1]) }
+  const mid = (ground + top) / 2
+  let front = 0; let back = 0
+  sk.nodes.forEach((n, i) => {
+    if (n.p[1] <= mid) return
+    if (all[i] > hi - len * 0.3) front = Math.max(front, n.r)
+    if (all[i] < lo + len * 0.3) back = Math.max(back, n.r)
+  })
+  if (front > back * 1.3) return true
+  if (back > front * 1.3) return false
+  return null
+}
+
+/** Horizontal direction (x, z) that faces +Z after turning by `yaw` degrees more. */
+function forwardOf (yaw: number): [number, number] {
+  const a = MathUtils.degToRad(yaw)
+  return [-Math.sin(a), Math.cos(a)]
 }
 
 /**
@@ -238,24 +302,48 @@ function sampleFor (meshes: Mesh[], t: ModelTransform, n: number): SurfaceSample
  */
 export function detectCharacter (meshes: Mesh[], transform: ModelTransform, opts: DetectOptions = {}): Detection {
   const n = opts.samples ?? 40000
-  let yaw = transform.forwardYaw
+  const yaw0 = transform.forwardYaw
+  let yaw = yaw0
   let s = sampleFor(meshes, { ...transform, forwardYaw: yaw }, n)
-  let cls = classify(s)
+  // Counting feet does not depend on the facing, so the skeleton is traced once (in the
+  // starting frame; directions below are turned into that frame).
+  const traced = skeletonLegs(meshes, { ...transform, forwardYaw: yaw })
+  const legCount = traced?.count ?? null
+  const feet = legCount?.feet ?? null
+  let cls = classify(s, legCount)
   const reasons: string[] = []
+  const turn = (by: number): void => {
+    yaw = (yaw + by) % 360
+    s = sampleFor(meshes, { ...transform, forwardYaw: yaw }, n)
+    cls = classify(s, legCount)
+  }
 
   const orient = opts.orient !== false
-  if (orient && sideways(s, cls.bodyType, countColumns(s).legBlobs)) {
-    yaw = (yaw + 90) % 360
-    s = sampleFor(meshes, { ...transform, forwardYaw: yaw }, n)
-    cls = classify(s)
+  if (orient && sideways(s, cls.bodyType, countColumns(s).legBlobs, feet)) {
+    turn(90)
     reasons.push('turned a quarter turn so the body runs front to back')
   }
-  const back = orient ? backwards(s, cls.bodyType) : false
+  let back = orient ? backwards(s, cls.bodyType) : false
+  if (orient && traced !== null && (cls.bodyType === 'quadruped' || cls.bodyType === 'dragon')) {
+    const head = headAlong(traced.sk, forwardOf(yaw - yaw0))
+    if (head !== null) back = !head
+  }
   if (back === true) {
-    yaw = (yaw + 180) % 360
-    s = sampleFor(meshes, { ...transform, forwardYaw: yaw }, n)
-    cls = classify(s)
+    turn(180)
     reasons.push('turned around to face forward')
+  }
+  if (orient && opts.camera !== undefined) {
+    // The camera in the starting frame (the model's rotation, then the starting yaw).
+    const c = new Vector3(...opts.camera)
+      .applyQuaternion(new Quaternion().setFromEuler(new Euler(...transform.rotation.map(d => MathUtils.degToRad(d)) as [number, number, number], 'XYZ')))
+      .applyAxisAngle(new Vector3(0, 1, 0), MathUtils.degToRad(yaw0))
+    const f = forwardOf(yaw - yaw0)
+    const toward = (f[0] * c.x + f[1] * c.z) / Math.max(1e-9, Math.hypot(c.x, c.z))
+    if (Math.hypot(c.x, c.z) > 0.3 && toward < -0.3) {
+      turn(180)
+      reasons.push('turned to face the camera, as in the photo')
+      back = false
+    }
   }
   return {
     bodyType: cls.bodyType,

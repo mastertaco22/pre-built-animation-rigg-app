@@ -96,6 +96,8 @@ interface Heavy {
   creature: SkinnedCreature | null
   /** Incremented on every run; results of older runs are dropped. */
   run: number
+  /** For a model made from a photo: direction toward the photo's camera (file axes). */
+  camera?: [number, number, number]
 }
 const heavy = new Map<string, Heavy>()
 let studio: Studio | null = null
@@ -237,7 +239,12 @@ export function groupModelFiles (files: File[]): File[][] {
   return mains.map(m => (/\.(gltf|obj)$/i.test(m.name) ? [m, ...companions] : [m]))
 }
 
-export async function importFiles (files: File[]): Promise<void> {
+export interface ImportOptions {
+  /** The model was made from a photo taken from this direction (model file axes). */
+  camera?: [number, number, number]
+}
+
+export async function importFiles (files: File[], opts: ImportOptions = {}): Promise<void> {
   const groups = groupModelFiles(files)
   if (groups.length === 0) { toast('error', 'No 3D model found', 'Choose .glb, .gltf, .fbx or .obj files (with their .bin / texture files).'); return }
   for (const group of groups) {
@@ -251,7 +258,7 @@ export async function importFiles (files: File[]): Promise<void> {
     try {
       await frame()
       const model = await importModelFiles(group)
-      heavy.set(id, { model, baked: null, collision: null, rig: null, skins: null, creature: null, run: 0 })
+      heavy.set(id, { model, baked: null, collision: null, rig: null, skins: null, creature: null, run: 0, camera: opts.camera })
       const transform = initialTransform(model.meshes)
       const warnings = [...model.warnings]
       if (transform.scale !== 1) {
@@ -296,7 +303,7 @@ async function detect (id: string, orient: boolean): Promise<boolean> {
   patch(id, { status: 'detecting', label: 'Detecting the character…', progress: 0 })
   await frame()
   try {
-    const { transform, detection } = detectAndOrient(h.model.meshes, item.transform, orient)
+    const { transform, detection } = detectAndOrient(h.model.meshes, item.transform, orient, h.camera)
     if (h.run !== run) return false
     h.baked = null; h.collision = null; h.creature = null; h.rig = null; h.skins = null
     patch(id, { transform, detection, bodyType: item.typeLocked ? item.bodyType : detection.bodyType, status: 'needs-rig', label: '', jointsEdited: false })

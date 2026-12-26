@@ -198,11 +198,30 @@ license yourself in the app.
 
 ## How the detection works (and its limits)
 
-The detection is rule-based, not machine learning. It cuts the model into thin horizontal slices near the
-floor and counts the separate columns, which are the legs (small bits next to them, such as a curled shoe tip, don't count). Columns crossing the body's center line are a belly or a
-tail lying on the ground, not legs. It then looks at the proportions (wide wings, long thin body,
-round lump) and at which end is the head: toes point forward, heads are higher than tails, an insect's abdomen is
-bigger than its head, and a fish is wider at the head.
+The detection and joint placement are rule-based, not machine learning. The app traces a **curve
+skeleton** through the inside of the model (`src/core/rig/curveSkeleton.ts`): it fills the model with
+small cubes, measures how deep inside each one is, and follows the middle of every limb from its tip back
+to the thickest part of the body (the TEASAR method). That gives one line per leg, arm, tail, head and
+horn, whatever the pose.
+
+* **Legs** are lines that end on the floor *and* climb up from it. A tail, a belly or a fish's fin can
+  touch the floor too, but runs along it. Short legs pressed together (a mushroom, a chibi character) are
+  split at the middle of where the model touches the floor. Slicing the model near the floor and
+  counting columns is kept as a second opinion, and decides for insects and spiders, whose legs splay out.
+* **Hips** are where the two traced legs come together (the crotch), and a four-legged animal's shoulders
+  are where its front legs do. **Arms** are long branches leaving the trunk between the hips and the head.
+  A hanging arm traced from inside the chest runs sideways over the shoulder first and then down, so a
+  short sideways run before a long drop is read as the shoulder, not an upper arm.
+* A **hat brim, mushroom cap or skirt** traces as a ring of branches at one height pointing every way,
+  front and back included. Arms never do that, so rings are skipped. With no arms traced, the arms are
+  put hanging at the sides of the torso, below the neck and under a cap or hat if there is one (a top part
+  much wider than the body below it).
+* **Which end is the head:** for four-legged animals and dragons, the head is the thickest thing held up
+  at either end (the skull is a big ball). A tail, crest or flame can be held higher, but it is thin. For
+  others: toes point forward, an insect's abdomen is bigger than its head, a fish is wider at the head.
+* **The photo:** a model made with *Create from photo* is handed to the rigger with the direction the
+  photo was taken from. The photo shows the creature's face, so the rigger never leaves it facing away
+  from that camera. A side-on photo can't tell front from back, so there the shape decides.
 
 It recognises all 13 bundled samples correctly from any of the four starting directions, and the
 automated tests check that. Unusual models can still be misread: a sitting animal, a character holding a large prop, a
@@ -217,9 +236,11 @@ Other honest limits:
 * Automatic weights need a reasonably clean mesh. Separate loose parts (eyes, armor pieces) follow
   the nearest bone. There is no weight paint brush.
 * No finger bones: hands are one bone each. Wings are one chain each.
-* Humanoid arms are placed well for T-pose and A-pose. Arms that are bent or hold something (a lute,
-  a sword across the chest) get a rough guess; check them with **Adjust joints**. Big-headed
-  cartoon proportions are measured from the neck, so hips and shoulders still land in the body.
+* Humanoid arms are traced in T-pose, A-pose and hanging at the sides. Arms that hold something (a lute,
+  a sword across the chest) or are pressed into the body may be missed or rough; check them with
+  **Adjust joints**.
+* The rigger does not look for eyes or a face in the photo: reliably finding a cartoon creature's face
+  would need an image-understanding model. Only the photo's camera direction is used.
 * Very large meshes (over about 150k vertices) work, but skinning takes longer.
 
 ## Run from source
@@ -255,7 +276,7 @@ The files appear in `release/`.
 ## Tests
 
 ```bash
-npm test               # detection, full auto-rig of 11 samples, GLB (Khronos validator) / FBX / glTF export, Mixamo names
+npm test               # detection, curve skeleton and body reading, full auto-rig of 11 samples, GLB (Khronos validator) / FBX / glTF export, Mixamo names
 npm run typecheck      # TypeScript
 npm run test:e2e       # drives the app in Chromium: rig, pose, weights, GLB/FBX/glTF downloads, multi-model, re-rig
 npm run test:electron  # drives the packaged desktop app: native Save and Save-all write real files (run `npm run build` first)
@@ -281,7 +302,7 @@ The app's FBX UVs match Blender's reading of the original GLB.
 ```
 src/core/detect     character type + facing detection (shape analysis)
 src/core/autorig    the one-click pipeline: orient → detect → place joints → rig → skin
-src/core/rig        body templates (joints + bones), rig builder, joint placement
+src/core/rig        body templates (joints + bones), rig builder, curve skeleton, joint placement
 src/core/skin       bone-heat automatic weights (Web Worker)
 src/core/export     GLB / glTF ZIP export with validation, binary FBX writer, Mixamo naming
 src/core/import     model loading (GLB/GLTF/FBX/OBJ) and clean-up
