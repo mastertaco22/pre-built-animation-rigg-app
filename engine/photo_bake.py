@@ -49,11 +49,10 @@ MIN_AGREEMENT = 0.7
 # Above this mean colour difference (0..1 RGB) between the photo and the generated texture where both
 # see the model, they do not show the same parts: the photo is not used.
 MAX_COLOR_ERROR = 0.10
-# Camera choice by colours: a photo pixel "looks like" the model within this Lab Delta E; views whose
-# outline overlap is within LIKE_IOU_SLACK of the best compete on that likeness; below MIN_LIKENESS
+# Camera choice by colours: a photo pixel "looks like" the model within this Lab Delta E; below MIN_LIKENESS
 # the photo is not used (the camera is not certain, and the wrong one paints the wrong parts).
 LIKE_DE = 20.0
-LIKE_IOU_SLACK = 0.06
+QUICK_MIN_OVERLAP = 0.5  # quick (box) outline fit below which a view's colours are not compared
 MIN_LIKENESS = 0.45
 # A per-colour correction larger than this (Lab Delta E) is shrunk to it: a texture should be
 # corrected towards the photo, never repainted by a bad match.
@@ -203,31 +202,29 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
                     texture=None) -> Tuple[float, float, float, np.ndarray, float]:
     """The camera (elevation, azimuth) from which the model looks like the photo.
 
-    Every SEARCH_AZIM_STEP degrees at each SEARCH_ELEVS height with a quick box fit of the outline,
-    then a full outline fit for the best and for their mirror and front/back twins (a symmetric
-    creature has almost the same outline from 35 degrees and from 145). With `texture` (the
-    generated texture) the colours then decide among the views whose outline fits nearly as well as
-    the best, and 5-degree steps refine around the winner. Returns elev, azim, overlap, the
+    Every SEARCH_AZIM_STEP degrees at each SEARCH_ELEVS height with a quick box fit of the outline;
+    with `texture` (the generated texture) every view whose outline roughly fits is also compared in
+    colour (an outline cannot tell a symmetric creature's front-left from its back-left). The best
+    views and their front/back and mirror twins get a full outline fit, the colours decide among
+    those whose outline fits well enough to place the photo (MIN_OVERLAP_COLOR), and 5-degree steps
+    refine around the winner. Returns elev, azim, overlap, the
     photo-to-view matrix (at FIT size, for the full-size photo) and the likeness (photo_likeness;
     1.0 without a texture)."""
     alpha, k = _photo_alpha(rgba)
     if (alpha > 0.5).sum() < 16:
         return 0.0, 0.0, 0.0, np.eye(3)[:2], 0.0
     to_full = np.array([[k, 0, 0], [0, k, 0], [0, 0, 1]])
-    quick: List[Tuple[float, float, float]] = []
-    for elev in SEARCH_ELEVS:
-        for azim in range(-180, 180, SEARCH_AZIM_STEP):
-            sil = silhouette(render, elev, azim, FIT)
-            if sil.sum() < 16:
-                continue
-            s, cp, cv = _bbox_fit(alpha, sil)
-            quick.append((_overlap(alpha, sil, _photo_to_view(s, cp[0], cp[1], cv[0], cv[1])), elev, azim))
-    quick.sort(reverse=True)
     fits: Dict[Tuple[float, float], Tuple[float, np.ndarray]] = {}
     likes: Dict[Tuple[float, float], float] = {}
+    refs: Dict[Tuple[float, float], np.ndarray] = {}
 
     def wrap(a: float) -> float:
         return float((a + 180) % 360 - 180)
+
+    def reference(key: Tuple[float, float]) -> np.ndarray:
+        if key not in refs:
+            refs[key] = render_texture(render, texture, key[0], key[1], FIT)
+        return refs[key]
 
     def full(elev: float, azim: float) -> Tuple[float, np.ndarray]:
         key = (float(elev), wrap(azim))
@@ -240,26 +237,45 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
         if texture is None:
             return 1.0
         if key not in likes:
-            reference = render_texture(render, texture, key[0], key[1], FIT)
-            likes[key] = photo_likeness(rgba, full(*key)[1] @ to_full, reference)
+            likes[key] = photo_likeness(rgba, full(*key)[1] @ to_full, reference(key))
         return likes[key]
 
+    # 1. Every view, with a quick box fit of the outline; with a texture the colours are compared
+    #    too, so the right side wins even where another view's outline happens to fit better (the
+    #    shape on another computer can differ a little, and a creature is nearly symmetric).
+    quick: List[Tuple[float, float, float]] = []
+    for elev in SEARCH_ELEVS:
+        for azim in range(-180, 180, SEARCH_AZIM_STEP):
+            key = (float(elev), float(azim))
+            sil = silhouette(render, elev, azim, FIT)
+            if sil.sum() < 16:
+                continue
+            s, cp, cv = _bbox_fit(alpha, sil)
+            m = _photo_to_view(s, cp[0], cp[1], cv[0], cv[1])
+            iou = _overlap(alpha, sil, m)
+            score = iou
+            if texture is not None and iou >= QUICK_MIN_OVERLAP:
+                score = photo_likeness(rgba, m @ to_full, reference(key)) + 0.25 * iou
+            quick.append((score, elev, azim))
+    quick.sort(reverse=True)
+    # 2. Full outline fit for the best and for their front/back and mirror twins.
     for _, elev, azim in quick[:6]:
-        for a in (azim, 180 - azim, -azim, azim + 180):  # itself, front/back twin, mirror twins
+        for a in (azim, 180 - azim, -azim, azim + 180):
             full(elev, a)
-    best_iou = max(v[0] for v in fits.values())
 
     def score(key: Tuple[float, float]) -> float:
-        # Outline must be close to the best; among those, the colours decide.
         iou = fits[key][0]
-        return -1.0 if iou < best_iou - LIKE_IOU_SLACK else like(*key) + 0.25 * iou
+        if texture is None:
+            return iou
+        # Outline good enough to place the photo; then mostly the colours decide.
+        return -1.0 if iou < MIN_OVERLAP_COLOR else like(*key) + 0.25 * iou
 
     e0, a0 = max(list(fits), key=score)
     for de in (-5, 0, 5):
         for da in (-5, 0, 5):
             full(e0 + de, a0 + da)
     near = [key for key in fits if abs(key[0] - e0) <= 5 and abs(wrap(key[1] - a0)) <= 5]
-    elev, azim = max(near, key=lambda key: fits[key][0] + (0.25 * like(*key) if texture is not None else 0))
+    elev, azim = max(near, key=score)
     iou, m = fits[(elev, azim)]
     likeness = like(elev, azim)
     log(f"photo camera: elevation {elev:g}, azimuth {azim:g} (outline overlap {iou:.2f}, colours alike on "

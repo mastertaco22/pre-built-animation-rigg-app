@@ -231,6 +231,14 @@ def memory_text() -> str:
     return line
 
 
+# Free RAM needed before each model loads. Measured on a 16 GB laptop with the low-memory loaders:
+# the shape model adds about 0.4 GB of RAM, the light-removal model 0.3 GB, the six-view model
+# (read in place from its file, straight onto the GPU) under 1 GB; these leave a margin for peaks.
+SHAPE_RAM_GB = 1.5
+DELIGHT_RAM_GB = 1.5
+SIX_VIEW_RAM_GB = 2.0
+
+
 def need_memory(gb: float, what: str) -> None:
     """Stops with advice instead of letting Windows run out of memory (which can freeze the PC)."""
     import psutil
@@ -238,7 +246,7 @@ def need_memory(gb: float, what: str) -> None:
     free = psutil.virtual_memory().available / 1024**3
     print(f"[memory] before {what}: {memory_text()}", file=sys.stderr, flush=True)
     if free < gb:
-        raise EngineError("ram", f"Not enough free memory for {what}: {free:.1f} GB free, about {gb:.0f} GB needed. "
+        raise EngineError("ram", f"Not enough free memory for {what}: {free:.1f} GB free, about {gb:.1f} GB needed. "
                                  "Close other programs (browsers, Discord, Steam, games) and try again.")
 
 
@@ -496,7 +504,7 @@ class Engine:
 
         cuda = torch.cuda.is_available()
         if self.shape is None:
-            need_memory(3.0, "loading the shape model")
+            need_memory(SHAPE_RAM_GB, "loading the shape model")
             progress("load", {"message": "Loading the shape model…"})
             os.environ.setdefault("HY3DGEN_MODELS", models_dir())
             use_low_memory_vae_loader()
@@ -572,8 +580,8 @@ class Engine:
 
         class OnDemandPaint(photo_paint_class()):
             def load_models(self):  # called by Hunyuan3DPaintPipeline.__init__
-                self.models["delight_model"] = OnDemandModel("light-removal model", 3.0, delight, progress)
-                self.models["multiview_model"] = OnDemandModel("six-view texture model", 2.5,
+                self.models["delight_model"] = OnDemandModel("light-removal model", DELIGHT_RAM_GB, delight, progress)
+                self.models["multiview_model"] = OnDemandModel("six-view texture model", SIX_VIEW_RAM_GB,
                                                                lambda: build_six_view_model(cfg, "cuda"), progress)
 
         return OnDemandPaint(cfg)
