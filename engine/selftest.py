@@ -223,8 +223,11 @@ def test_photo_bake() -> None:
           f"(overlap {info.get('overlap', 0):.2f})")
 
     # A photo that does not show this model (wrong side, or another creature) must not repaint it.
+    # (Stripes where the model is plain: no overall tint or lighting change explains them.)
     other = np.zeros((256, 256, 4), np.uint8)
-    other[disc] = [40, 200, 60, 255]
+    stripes = np.array([[40, 200, 60], [30, 40, 220], [240, 230, 40]], np.uint8)[(np.arange(256) // 24) % 3]
+    other[..., :3] = stripes[None, :, :]
+    other[..., 3] = disc * 255
     kept, _, info = photo_bake.bake(render, views, elevs, azims, weights, 4, other)
     check(info.get("used") == "no" and float((kept - plain).abs().max()) < 1e-6,
           f"a photo that does not match is not used: {info.get('reason', info.get('used'))}")

@@ -48,7 +48,7 @@ AGREE_DE = (14.0, 34.0)
 MIN_AGREEMENT = 0.7
 # Above this mean colour difference (0..1 RGB) between the photo and the generated texture where both
 # see the model, they do not show the same parts: the photo is not used.
-MAX_COLOR_ERROR = 0.11
+MAX_COLOR_ERROR = 0.10
 # Camera choice by colours: a photo pixel "looks like" the model within this Lab Delta E; views whose
 # outline overlap is within LIKE_IOU_SLACK of the best compete on that likeness; below MIN_LIKENESS
 # the photo is not used (the camera is not certain, and the wrong one paints the wrong parts).
@@ -435,8 +435,10 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
         before = float(np.abs(src - dst).mean())
         # 1. one colour transform for the whole texture (brightness, white balance) ...
         a, b = fit_color_transform(src, dst)
-        if float(np.abs(np.clip(src @ a.T + b, 0, 1) - dst).mean()) >= before:
-            a, b = np.eye(3), np.zeros(3)
+        fitted = float(np.abs(np.clip(src @ a.T + b, 0, 1) - dst).mean())
+        if fitted >= before:
+            a, b, fitted = np.eye(3), np.zeros(3), before
+        info["color_error_fitted"] = round(fitted, 4)
         # 2. ... then per-colour corrections on top (purple spikes -> pink, without touching the greens).
         moved = np.clip(src @ a.T + b, 0, 1)
         centers, offsets = fit_palette(moved, dst)
@@ -445,9 +447,11 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
         info["largest_color_shift"] = round(float(size.max()), 1)
         after = float(np.abs(apply_palette(moved, centers, offsets) - dst).mean())
         info["color_error_before"], info["color_error_after"] = round(before, 4), round(after, 4)
-        if before > MAX_COLOR_ERROR:
-            return unused(f"the photo's colours differ too much from the model's ({before:.3f}), "
-                          "so it does not show the parts it seems to")
+        # Judged after the overall colour fit: a more saturated or darker texture is still the same
+        # parts; the wrong side is not, whatever the tint.
+        if fitted > MAX_COLOR_ERROR:
+            return unused(f"the photo's colours differ too much from the model's ({fitted:.3f} after an "
+                          "overall colour fit), so it does not show the parts it seems to")
         if after < before:
             painted = (weight_sum > 1e-8)[..., 0]
             colors = generated[painted].cpu().numpy().astype(np.float64)
