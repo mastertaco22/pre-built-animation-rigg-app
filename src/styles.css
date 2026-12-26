@@ -253,3 +253,5 @@ h2, h3 { margin: 0; }
 .touchup-cursor.restore { border-color: #7affb0; }
 .touchup-stage .ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .touchup-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.touchup-overlay { pointer-events: none; }
+.touchup-cursor.fill { border-color: #5ac8ff; }

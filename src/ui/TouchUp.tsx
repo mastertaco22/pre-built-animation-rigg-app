@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { saveTouchUp, useCreate } from '../state/create'
+import { fillFromSurroundings } from './fill'
 
-type Tool = 'erase' | 'restore'
+type Tool = 'erase' | 'restore' | 'fill'
 const MAX_UNDO = 30
 
 function loadImage (url: string): Promise<HTMLImageElement> {
@@ -22,6 +23,8 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
   const cutoutUrl = useCreate(s => s.cutoutUrl)
   const sourceUrl = useCreate(s => s.sourceUrl)
   const canvas = useRef<HTMLCanvasElement>(null)
+  /** Where the Fill brush has painted in the current stroke (filled when the stroke ends). */
+  const overlay = useRef<HTMLCanvasElement>(null)
   const source = useRef<HTMLImageElement | null>(null)
   const original = useRef<ImageData | null>(null)
   const undo = useRef<ImageData[]>([])
@@ -41,6 +44,7 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
       if (!alive || c === null) return
       c.width = cut.naturalWidth
       c.height = cut.naturalHeight
+      if (overlay.current !== null) { overlay.current.width = c.width; overlay.current.height = c.height }
       const ctx = c.getContext('2d', { willReadFrequently: true })!
       ctx.drawImage(cut, 0, 0)
       original.current = ctx.getImageData(0, 0, c.width, c.height)
@@ -59,7 +63,7 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
   const radius = (): number => (canvas.current?.width ?? 512) * size / 200
 
   const dab = (from: { x: number, y: number }, to: { x: number, y: number }): void => {
-    const c = canvas.current!
+    const c = tool === 'fill' ? overlay.current! : canvas.current!
     const ctx = c.getContext('2d')!
     const r = radius()
     ctx.save()
@@ -75,6 +79,9 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
     if (tool === 'erase') {
       ctx.globalCompositeOperation = 'destination-out'
       ctx.fillStyle = '#000'
+      ctx.fill()
+    } else if (tool === 'fill') {
+      ctx.fillStyle = 'rgba(90, 200, 255, 0.55)'
       ctx.fill()
     } else if (source.current !== null) {
       ctx.clip()
@@ -103,7 +110,23 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
     dab(last.current, p)
     last.current = p
   }
-  const up = (): void => { last.current = null }
+  const up = (): void => {
+    if (last.current !== null && tool === 'fill') applyFill()
+    last.current = null
+  }
+
+  /** Fills where the Fill brush painted with the colours around it (fill.ts). */
+  const applyFill = (): void => {
+    const c = canvas.current!; const o = overlay.current!
+    const octx = o.getContext('2d', { willReadFrequently: true })!
+    const painted = octx.getImageData(0, 0, o.width, o.height).data
+    const mask = new Uint8Array(o.width * o.height)
+    for (let i = 0; i < mask.length; i++) mask[i] = painted[i * 4 + 3] > 0 ? 1 : 0
+    octx.clearRect(0, 0, o.width, o.height)
+    const ctx = c.getContext('2d', { willReadFrequently: true })!
+    const img = ctx.getImageData(0, 0, c.width, c.height)
+    if (fillFromSurroundings(img.data, c.width, c.height, mask) > 0) ctx.putImageData(img, 0, 0)
+  }
 
   const doUndo = (): void => {
     const prev = undo.current.pop()
@@ -130,6 +153,7 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
       if (e.key === 'Escape') onClose()
       if (e.key === 'e') setTool('erase')
       if (e.key === 'r') setTool('restore')
+      if (e.key === 'f') setTool('fill')
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -148,13 +172,15 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
           <h2>Touch up the picture</h2>
           <p className="hint">
             Paint out what should not be on the model: an extra leg, a stray flame, a piece of another picture.
-            {' '}<strong>Restore</strong> paints the original back. The faint picture behind shows what was cut away.
+            {' '}<strong>Fill</strong> paints over a spot with the colours around it (where a removed leg crossed the
+            body). <strong>Restore</strong> paints the original back. The faint picture behind shows what was cut away.
           </p>
         </div>
         <div className="touchup-tools">
           <div className="seg">
             <button className={tool === 'erase' ? 'on' : ''} onClick={() => setTool('erase')} data-testid="tool-erase">Erase <kbd>E</kbd></button>
             <button className={tool === 'restore' ? 'on' : ''} onClick={() => setTool('restore')} data-testid="tool-restore">Restore <kbd>R</kbd></button>
+            <button className={tool === 'fill' ? 'on' : ''} onClick={() => setTool('fill')} data-testid="tool-fill" title="Paints over a spot with the colours around it: the stump of an erased leg, a stray patch">Fill <kbd>F</kbd></button>
           </div>
           <label className="field inline">
             <span>Brush</span>
@@ -174,6 +200,7 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
             onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
             data-testid="touchup-canvas"
           />
+          <canvas ref={overlay} className="touchup-canvas touchup-overlay" />
           {cursor !== null && ready && (
             <div className={`touchup-cursor ${tool}`} style={{ left: cursor.x, top: cursor.y, width: displayRadius() * 2, height: displayRadius() * 2 }} />
           )}

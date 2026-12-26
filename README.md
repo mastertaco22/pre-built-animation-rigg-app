@@ -98,11 +98,15 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
      cannot invent detail that is not in the picture;
    - checks, shown as notes: subject cut off at the picture's edge, blurry picture;
    - **Touch up…** opens a brush on the prepared picture: *Erase* paints out what should not be on
-     the model (an extra leg, a second flame, a piece of another picture), *Restore* paints the
-     original back, with undo. The models (shape and the photo bake) use the touched-up picture.
+     the model (an extra leg, a second flame, a piece of another picture), *Fill* paints over a spot
+     with the colours around it (where a removed leg crossed the body; a pull-push fill from the
+     subject's own pixels, never the background), *Restore* paints the original back, with undo. The
+     models (shape and the photo bake) use the touched-up picture.
      The app does **not** judge anatomy or perspective by itself (an extra leg, a body seen from two
      angles at once): that needs a large image-understanding and image-editing model, which does not
-     fit next to Hunyuan3D on an 8 GB card and would guess; the brush is the honest tool for it.
+     fit next to Hunyuan3D on an 8 GB card and would guess; the brush is the honest tool for it. (An
+     animal pose model that fits, ViTPose+ with the AP-10K animal skeleton, was tried on a cartoon
+     dragon: it put the tail on the mouth and the paws mid-body, so it is not used.)
 2. **Hunyuan3D-DiT-v2-mini-Turbo** builds the shape (with FlashVDM for fast surface extraction);
 3. loose bits are removed and the mesh is reduced to the triangle count you chose (*Low poly* = 3,400,
    about what Meshy's low-poly models have);

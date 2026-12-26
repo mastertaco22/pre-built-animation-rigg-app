@@ -162,8 +162,8 @@ function Workbench () {
               Touch up…
             </button>
             <p className="hint">
-              Extra legs, a stray flame or anything else that should not be on the model: paint it out with Touch up.
-              The app does not judge anatomy or perspective by itself.
+              Too many legs, a second flame or anything else that should not be on the model: erase it with Touch up,
+              then Fill where it crossed the body. The app does not judge anatomy or perspective by itself.
             </p>
           </div>
         )}
