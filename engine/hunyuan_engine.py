@@ -342,6 +342,7 @@ def photo_paint_class():
     class PhotoPaint(Hunyuan3DPaintPipeline):
         bake_info: Dict[str, Any] = {}
         use_photo = True  # False: Tencent's bake (the "Match texture to photo" option off)
+        clean_colors = True  # photo_bake.clean_texture (the "Clean colours" option)
 
         @torch.no_grad()
         def __call__(self, mesh, image):
@@ -363,8 +364,12 @@ def photo_paint_class():
                 self.render, views, elevs, azims, weights, cfg.bake_exp, rgba,
                 log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
             mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
-            texture = self.texture_inpaint(texture, mask_np)
-            self.render.set_texture(texture)
+            filled = np.asarray(self.render.uv_inpaint(texture, mask_np))
+            if self.clean_colors:
+                t0 = time.time()
+                filled = photo_bake.clean_texture(filled)
+                print(f"[texture] colours cleaned in {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
+            self.render.set_texture(torch.tensor(filled / 255).float().to(texture.device))
             return self.render.save_mesh()
 
     _PHOTO_PAINT = PhotoPaint
@@ -575,7 +580,8 @@ class Engine:
 
     # ---------------------------------------------------------- generate
     def generate(self, cutout_path: str, out_path: str, faces: int, texture: int, textured: bool,
-                 seed: int, octree: int, progress: Progress, photo_match: bool = True) -> Dict[str, Any]:
+                 seed: int, octree: int, progress: Progress, photo_match: bool = True,
+                 clean_colors: bool = True) -> Dict[str, Any]:
         import torch
         from PIL import Image
         from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover
@@ -616,6 +622,7 @@ class Engine:
             if textured:
                 paint = self._load_paint(texture, progress)
                 paint.use_photo = photo_match
+                paint.clean_colors = clean_colors
                 progress("texture", {"message": "Painting the texture (this is the slow part)…"})
                 t = time.time()
                 mesh = paint(mesh, image=image)

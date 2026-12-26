@@ -482,3 +482,30 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
     total = weight_sum + photo_w
     texture = (generated * weight_sum + photo_tex * photo_w) / torch.clamp(total, min=1e-8)
     return texture, total > 1e-8, info
+
+
+# Clean colours (the "game-art" look): edge-preserving flattening at FLAT_RADIUS texels (for a 2048
+# texture; scaled with the size) and FLAT_RANGE colour levels, FLAT_KEEP of the original mixed back
+# for soft shading, then saturation times FLAT_SATURATION.
+FLAT_RADIUS = 8
+FLAT_RANGE = 28
+FLAT_KEEP = 0.15
+FLAT_SATURATION = 1.25
+FLAT_LEVELS = 3  # image pyramid levels: wider blotches are flattened too
+
+
+def clean_texture(texture: np.ndarray) -> np.ndarray:
+    """Evens out a finished texture (H x W x 3, uint8): blotches from blending views and the photo's
+    shading are flattened into clean colour regions, while edges between regions (a spike's tip, an
+    eye's pupil and highlight) stay sharp; then colours are made a little more vivid. Run after the
+    gaps between UV islands are filled, so no black seeps in from them."""
+    import cv2
+
+    tex = np.ascontiguousarray(texture[..., :3]).astype(np.uint8)
+    radius = max(3, round(FLAT_RADIUS * tex.shape[0] / 2048))
+    flat = cv2.pyrMeanShiftFiltering(tex, radius, FLAT_RANGE, maxLevel=FLAT_LEVELS)
+    flat = cv2.bilateralFilter(flat, 7, 25, 5)
+    mix = cv2.addWeighted(flat.astype(np.float32), 1 - FLAT_KEEP, tex.astype(np.float32), FLAT_KEEP, 0)
+    hsv = cv2.cvtColor(np.clip(mix, 0, 255).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
+    hsv[..., 1] = np.clip(hsv[..., 1] * FLAT_SATURATION, 0, 255)
+    return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)

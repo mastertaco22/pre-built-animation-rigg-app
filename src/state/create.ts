@@ -71,7 +71,7 @@ export interface EngineBridge {
   install: () => Promise<EngineResult<EngineStatus>>
   downloadModels: () => Promise<EngineResult<EngineStatus>>
   cutout: (data: Uint8Array, name: string, keepBackground: boolean) => Promise<EngineResult<{ png: Uint8Array, coverage: number }>>
-  generate: (o: { faces: number, texture: number, textured: boolean, seed: number, photoMatch: boolean }) => Promise<EngineResult<{ glb: Uint8Array, stats: GenerateStats }>>
+  generate: (o: { faces: number, texture: number, textured: boolean, seed: number, photoMatch: boolean, cleanColors: boolean }) => Promise<EngineResult<{ glb: Uint8Array, stats: GenerateStats }>>
   cancel: () => Promise<EngineResult<boolean>>
   openFolder: () => Promise<EngineResult<string>>
   log: () => Promise<EngineResult<string>>
@@ -107,6 +107,8 @@ interface CreateState {
   textured: boolean
   /** Bake the photo itself into the texture (engine/photo_bake.py); off = Tencent's bake. */
   photoMatch: boolean
+  /** Flatten blotches into clean colour regions and lift saturation (photo_bake.clean_texture). */
+  cleanColors: boolean
   seed: number
   result: { name: string, glb: Uint8Array, stats: GenerateStats } | null
   licenseAccepted: boolean
@@ -129,6 +131,7 @@ export const useCreate = create<CreateState>(() => ({
   texture: 2048,
   textured: true,
   photoMatch: true,
+  cleanColors: true,
   seed: 1234,
   result: null,
   licenseAccepted: readLicense()
@@ -224,7 +227,7 @@ export async function setKeepBackground (keep: boolean): Promise<void> {
   if (lastPhoto !== null) await makeCutout(lastPhoto.data, lastPhoto.name)
 }
 
-export function setOptions (p: Partial<Pick<CreateState, 'faces' | 'texture' | 'textured' | 'photoMatch' | 'seed'>>): void { set(p) }
+export function setOptions (p: Partial<Pick<CreateState, 'faces' | 'texture' | 'textured' | 'photoMatch' | 'cleanColors' | 'seed'>>): void { set(p) }
 
 export function baseName (photoName: string | null): string {
   const b = (photoName ?? 'model').replace(/\.[^.]+$/, '').replace(/[^\w\- ]+/g, '').trim()
@@ -233,8 +236,8 @@ export function baseName (photoName: string | null): string {
 
 export async function generate (): Promise<void> {
   if (engine === null || get().cutoutUrl === null) return
-  const { faces, texture, textured, photoMatch, seed } = get()
-  const r = await runBusy('generate', () => engine.generate({ faces, texture, textured, photoMatch, seed }))
+  const { faces, texture, textured, photoMatch, cleanColors, seed } = get()
+  const r = await runBusy('generate', () => engine.generate({ faces, texture, textured, photoMatch, cleanColors, seed }))
   if (r !== null) {
     set({ result: { name: baseName(get().photoName), glb: r.glb, stats: r.stats } })
     toast('success', 'Model created', `${r.stats.triangles.toLocaleString()} triangles in ${formatSeconds(r.stats.seconds)}`)

@@ -105,7 +105,8 @@ def main() -> None:
                     faces=int(msg.get("faces", 3400)), texture=int(msg.get("texture", 2048)),
                     textured=bool(msg.get("textured", True)), seed=int(msg.get("seed", 1234)),
                     octree=int(msg.get("octree", 256)), progress=progress,
-                    photo_match=bool(msg.get("photoMatch", True)))
+                    photo_match=bool(msg.get("photoMatch", True)),
+                    clean_colors=bool(msg.get("cleanColors", True)))
             elif cmd == "quit":
                 send({"id": cmd_id, "ok": True, "result": None})
                 return

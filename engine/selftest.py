@@ -153,6 +153,23 @@ def test_photo_bake() -> None:
     check(np.abs(out[0] - green).max() < 0.03 and np.abs(out[1] - pink).max() < 0.08,
           f"per-colour correction: green {np.round(out[0], 2)} (stays), purple -> {np.round(out[1], 2)} (pink {pink})")
 
+    # Clean colours: blotches flattened (measured on lightness, which the saturation lift leaves alone),
+    # the edge between two colours and a small highlight kept.
+    rng = np.random.default_rng(0)
+    tex = np.zeros((1024, 1024, 3), np.float32)
+    tex[:, :512] = (90, 170, 70)
+    tex[:, 512:] = (210, 60, 130)
+    blotches = cv2.GaussianBlur(rng.normal(0, 1, tex.shape).astype(np.float32), (0, 0), 4)
+    noisy = np.clip(tex + blotches * (10 / blotches.std()), 0, 255).astype(np.uint8)
+    noisy[200:212, 200:212] = 255  # an eye's highlight
+    clean = photo_bake.clean_texture(noisy)
+    lightness = lambda im: float(cv2.cvtColor(im, cv2.COLOR_RGB2LAB)[:, 260:460, 0].astype(np.float32).std())
+    before, after = lightness(noisy), lightness(clean)
+    edge = float(np.abs(clean[:, 500:506].astype(np.float32).mean((0, 1)) - clean[:, 518:524].astype(np.float32).mean((0, 1))).max())
+    check(after < 0.6 * before and edge > 100 and clean[205, 205].min() > 200,
+          f"clean colours: blotchiness {before:.1f} -> {after:.1f}, edge kept ({edge:.0f}), "
+          f"highlight kept ({clean[205, 205].min()})")
+
     # Local correction: a photo shifted by 4 pixels is moved back onto the view.
     view = np.zeros((256, 256, 3), np.float32)
     cv2.circle(view, (128, 128), 70, (0.2, 0.4, 0.8), -1)

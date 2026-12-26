@@ -335,14 +335,14 @@ function register (ipcMain) {
     const r = await ask('cutout', { image: input, out, keepBackground: Boolean(keepBackground) }, 'cutout')
     return { png: new Uint8Array(await fsp.readFile(out)), coverage: r.coverage }
   }))
-  ipcMain.handle('gen:generate', wrap(async ({ faces, texture, textured, seed, photoMatch }) => {
+  ipcMain.handle('gen:generate', wrap(async ({ faces, texture, textured, seed, photoMatch, cleanColors }) => {
     current.cancelled = false
     const p = P()
     const cut = path.join(p.work, 'cutout.png')
     if (!fs.existsSync(cut)) throw new EngineError('no-photo', 'Choose a photo first.')
     const out = path.join(p.work, 'model.glb')
     await fsp.rm(out, { force: true })
-    const stats = await ask('generate', { image: cut, out, faces, texture, textured, seed, photoMatch: photoMatch !== false }, 'generate')
+    const stats = await ask('generate', { image: cut, out, faces, texture, textured, seed, photoMatch: photoMatch !== false, cleanColors: cleanColors !== false }, 'generate')
     return { glb: new Uint8Array(await fsp.readFile(out)), stats }
   }))
   ipcMain.handle('gen:cancel', wrap(() => {

@@ -170,6 +170,10 @@ function Workbench () {
           <input type="checkbox" checked={s.photoMatch} disabled={working || !s.textured} onChange={e => setOptions({ photoMatch: e.target.checked })} data-testid="photo-match" />
           Match texture to photo
         </label>
+        <label className="check" title="Evens out blotches and the photo's shading into clean colour regions, keeps edges sharp, and makes colours a little more vivid.">
+          <input type="checkbox" checked={s.cleanColors} disabled={working || !s.textured} onChange={e => setOptions({ cleanColors: e.target.checked })} data-testid="clean-colors" />
+          Clean colours (game-art look)
+        </label>
         <label className="field">
           <span>Texture size</span>
           <select className="select" value={s.texture} disabled={working || !s.textured} onChange={e => setOptions({ texture: Number(e.target.value) as 1024 | 2048 })}>
