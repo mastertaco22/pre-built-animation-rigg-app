@@ -49,7 +49,8 @@ export interface Toast { id: number, kind: 'info' | 'success' | 'warning' | 'err
 interface AppState {
   items: Item[]
   activeId: string | null
-  view: { skeleton: boolean, weights: boolean, xray: boolean }
+  /** names: joint name tags next to the joint dots while adjusting joints. */
+  view: { skeleton: boolean, weights: boolean, xray: boolean, names: boolean }
   /** Joint adjustment mode for the active character. */
   adjusting: boolean
   /** Joint positions before adjustment started (to cancel). */
@@ -69,7 +70,7 @@ interface AppState {
 export const useApp = create<AppState>(() => ({
   items: [],
   activeId: null,
-  view: { skeleton: true, weights: false, xray: false },
+  view: { skeleton: true, weights: false, xray: false, names: true },
   adjusting: false,
   adjustBackup: null,
   symmetry: true,
@@ -157,6 +158,7 @@ function sync (st: AppState, prev: AppState): void {
   if (st.adjusting !== prev.adjusting) { refreshDisplay(false); return }
   if (item?.markers !== pitem?.markers || st.selectedMarker !== prev.selectedMarker || st.hoveredMarker !== prev.hoveredMarker || st.view.skeleton !== prev.view.skeleton) syncOverlays()
   if (st.view.xray !== prev.view.xray) studio.setXray(st.view.xray)
+  if (st.view.names !== prev.view.names) studio.setJointNames(st.view.names)
   if (st.view.weights !== prev.view.weights || st.selectedBone !== prev.selectedBone) syncWeights()
   if (st.pose !== prev.pose) studio.setTestPose(heavy.get(st.activeId ?? '')?.rig ?? null, st.pose)
 }
@@ -186,6 +188,7 @@ function refreshDisplay (reframe: boolean): void {
     studio.showStatic(h.baked, h.collision)
   }
   studio.setXray(st.view.xray)
+  studio.setJointNames(st.view.names)
   studio.setInteraction(st.adjusting ? 'markers' : item.status === 'rigged' && st.view.weights ? 'bones' : 'none')
   if (reframe) {
     const box = computeBounds(h.baked)

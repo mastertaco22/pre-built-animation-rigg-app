@@ -122,6 +122,12 @@ try {
   await page.click('[data-testid=adjust-joints]')
   await page.waitForTimeout(300)
   await page.screenshot({ path: join(outDir, '5-adjust.png') })
+  // Every joint dot has a name tag; the Names button hides them.
+  const shown = await page.locator('[data-testid=joint-labels] .joint-label:visible').allTextContents()
+  check(shown.length >= 8 && shown.some(t => /wing/i.test(t)) && shown.some(t => /snout|head|neck/i.test(t)), `joint name tags shown while adjusting (${shown.length}: ${shown.slice(0, 6).join(', ')}…)`)
+  await page.click('[data-testid=names-toggle]')
+  check(await page.locator('[data-testid=joint-labels]').isHidden(), 'Names button hides the joint name tags')
+  await page.click('[data-testid=names-toggle]')
   await page.click('[data-testid=apply-joints]')
   await page.waitForTimeout(100)
   await rigged(page, 3)

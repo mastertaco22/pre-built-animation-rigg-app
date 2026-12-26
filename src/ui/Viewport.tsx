@@ -53,6 +53,12 @@ export function Viewport () {
           <button className={`tbtn ${view.skeleton ? 'on' : ''}`} onClick={() => setView({ skeleton: !view.skeleton })}>Skeleton</button>
           <button className={`tbtn ${view.xray ? 'on' : ''}`} onClick={() => setView({ xray: !view.xray })}>X-ray</button>
           <button
+            className={`tbtn ${view.names ? 'on' : ''}`} data-testid="names-toggle"
+            title="Show each joint's name next to its dot while adjusting joints"
+            onClick={() => setView({ names: !view.names })}
+          >Names
+          </button>
+          <button
             className={`tbtn ${view.weights ? 'on' : ''}`} disabled={!rigged || adjusting} data-testid="weights-toggle"
             onClick={() => setView({ weights: !view.weights })}
           >Weights
@@ -60,7 +66,7 @@ export function Viewport () {
         </div>
       )}
       {view.weights && rigged && !adjusting && <div className="view-hint">Click a bone to see which part of the mesh it moves (red = fully, blue = not at all).</div>}
-      {adjusting && <div className="view-hint">Drag the joint dots to where the real joints are. Paired joints move together while symmetry is on.</div>}
+      {adjusting && <div className="view-hint">Drag the joint dots to where the real joints are. Each dot is labelled ("Left" is the character's own left). Paired joints move together while symmetry is on.</div>}
       {busy && (
         <div className="busy" data-testid="busy">
           <div className="spinner" />

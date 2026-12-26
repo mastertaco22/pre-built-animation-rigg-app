@@ -7,6 +7,7 @@ import {
 import { ArrowHelper } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { MarkerLayer } from './MarkerLayer'
+import { LabelLayer } from './LabelLayer'
 import { BoneLayer } from './BoneLayer'
 import type { MarkerDef, MarkerPositions, RigData } from '../core/rig/types'
 import type { SkinnedCreature } from '../core/rig/creature'
@@ -34,6 +35,8 @@ export class Studio {
   readonly controls: OrbitControls
   readonly markers = new MarkerLayer()
   readonly bones = new BoneLayer()
+  private readonly labels: LabelLayer
+  private jointNames = true
   callbacks: StudioCallbacks = {}
 
   private readonly displayGroup = new Group()
@@ -75,6 +78,7 @@ export class Studio {
     this.renderer.shadowMap.type = PCFSoftShadowMap
     this.renderer.setClearColor(new Color('#0f0e17'))
     container.appendChild(this.renderer.domElement)
+    this.labels = new LabelLayer(container)
     this.renderer.domElement.classList.add('viewport-canvas')
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
@@ -219,7 +223,25 @@ export class Studio {
   setMarkers (defs: MarkerDef[], positions: MarkerPositions, selected: string | null, hovered: string | null, visible: boolean): void {
     this.markers.sync(defs, positions, selected, hovered)
     this.markers.group.visible = visible
+    this.markerState = { defs, positions, selected, hovered, visible }
+    this.syncLabels()
     this.dirty = true
+  }
+
+  /** Shows or hides the joint name tags next to the joint dots. */
+  setJointNames (on: boolean): void {
+    this.jointNames = on
+    this.syncLabels()
+    this.dirty = true
+  }
+
+  private markerState: { defs: MarkerDef[], positions: MarkerPositions, selected: string | null, hovered: string | null, visible: boolean } | null = null
+
+  private syncLabels (): void {
+    const m = this.markerState
+    if (m === null) return
+    const spots = m.defs.filter(d => m.positions[d.id] !== undefined).map(d => ({ id: d.id, text: d.label, position: m.positions[d.id], color: d.color }))
+    this.labels.set(spots, m.visible && this.jointNames, m.selected, m.hovered)
   }
 
   setPreviewRig (rig: RigData | null, visible: boolean): void {
@@ -562,6 +584,8 @@ export class Studio {
       if (this.mode === 'skinned') this.bones.update()
       this.markers.faceCamera(this.camera)
       this.renderer.render(this.scene, this.camera)
+      const el = this.renderer.domElement
+      this.labels.update(this.camera, el.clientWidth, el.clientHeight)
       this.dirty = false
     }
   }
@@ -579,6 +603,7 @@ export class Studio {
     window.removeEventListener('pointerup', this.onPointerUp)
     this.controls.dispose()
     this.markers.dispose()
+    this.labels.dispose()
     this.bones.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()

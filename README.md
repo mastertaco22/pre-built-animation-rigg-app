@@ -48,6 +48,9 @@ every push and publishes them to that release.
   * facing the wrong way (the purple arrow should point where the character looks) → **Turn left / right / around**;
   * lying down or upside down → *Lying down or upside down?* → tip / roll / flip;
   * a joint in the wrong place → **Adjust joints**, drag the dots (left and right mirror each other), then **Apply & re-rig**.
+    Each dot has its name next to it ("Left elbow", "Front-right knee"; *left* is the character's own
+    left). Where names would overlap, some hide until you zoom in or point at the dot. **Names** in the view
+    toolbar turns them off.
 * **Save.** Pick a file format and click **Save as …** to get the normal Windows *Save as*
   dialog. **Save all to folder…** saves every rigged character into a folder you choose. After saving,
   *Show in folder* opens Explorer at the file.
