@@ -29,6 +29,30 @@ export interface GenerateStats {
   seconds: number
   times: Record<string, number>
   peakMB: number | null
+  /** How the photo was used for the texture (engine/photo_bake.py); absent from older engines. */
+  photo?: PhotoUse
+}
+
+export interface PhotoUse {
+  used?: 'projected' | 'colours' | 'no'
+  overlap?: number
+  elevation?: number
+  azimuth?: number
+  agreement?: number
+  color_error_before?: number
+  color_error_after?: number
+}
+
+/** One line for the result card: what the texture took from the photo. */
+export function describePhotoUse (p: PhotoUse | undefined): string {
+  const pct = (x: number | undefined): string => `${Math.round((x ?? 0) * 100)} %`
+  if (p?.used === undefined) return 'painted from generated views only'
+  const fit = `outline match ${pct(p.overlap)}`
+  if (p.used === 'no') return `photo not used (${fit}: the shape came out too different; try another Variation)`
+  if (p.used === 'colours') return `colours matched to the photo (${fit}, too low to paint the photo on)`
+  const az = Math.round(p.azimuth ?? 0)
+  const side = az === 0 ? 'from the front' : `${Math.abs(az)}° to the ${az > 0 ? 'side' : 'other side'}`
+  return `photo painted on (taken ${side}, ${fit}, agrees on ${pct(p.agreement)})`
 }
 
 export interface EngineProgress {

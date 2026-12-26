@@ -19,8 +19,10 @@ blending step:
   5. the photo is projected from its camera with a high weight, fading out where the surface turns
      away from it, so what the photo shows keeps the photo's own detail.
 
-When even the best view overlaps the photo's outline too little (the shape came out different from
-the photo) steps 2-5 are skipped and the result is Tencent's.
+How much of this is used depends on how well the shape matches the photo: with an outline overlap of
+at least MIN_OVERLAP everything; from MIN_OVERLAP_COLOR only the colour match (step 4); below that
+Tencent's result. Even when projected, the photo fades out wherever it disagrees with the
+colour-matched model (the shape differs there), so a mismatched spike does not paint the body.
 """
 from __future__ import annotations
 
@@ -34,8 +36,14 @@ PHOTO_WEIGHT = 8.0
 PHOTO_FADE = (0.5, 0.82)
 # Longest local correction by optical flow, as a fraction of the view (3 % = 15 px at 512).
 MAX_FLOW = 0.03
-# Below this silhouette overlap (intersection over union) the photo is not used.
-MIN_OVERLAP = 0.80
+# Outline overlap (intersection over union) needed to project the photo, and to use it for colour
+# matching only (the colour match works on medians, so a looser fit is enough).
+MIN_OVERLAP = 0.70
+MIN_OVERLAP_COLOR = 0.60
+# Where the photo and the colour-matched model disagree by more than these colour differences (Lab
+# Delta E, compared slightly blurred) the photo fades out: there the shape does not match the photo
+# (a spike of the photo falls on the body of the model), and the model's own colours are kept.
+AGREE_DE = (14.0, 34.0)
 # How strongly the colour transform is held to "no change" (relative to the number of texels).
 COLOR_HOLD = 0.01
 # How much of the cut-out's edge is not used, as a fraction of the subject's size.
@@ -322,8 +330,10 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
     res = render.default_resolution[0]
     p_elev, p_azim, iou, m = find_photo_view(render, photo_rgba, log)
     info.update(overlap=round(iou, 3), elevation=p_elev, azimuth=p_azim)
-    if iou < MIN_OVERLAP:
-        log(f"photo overlap {iou:.2f} < {MIN_OVERLAP}: the shape differs from the photo, using generated views only")
+    if iou < MIN_OVERLAP_COLOR:
+        info["used"] = "no"
+        log(f"photo overlap {iou:.2f} < {MIN_OVERLAP_COLOR}: the shape differs too much from the photo, "
+            "using the generated views only")
         return generated, weight_sum > 1e-8, info
     # Trim the cut-out's edge (about 1.5 % of the subject's size): it often keeps a halo of the old
     # background, which would be painted onto the model's outline.
@@ -370,8 +380,24 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
             colors = apply_palette(np.clip(colors @ a.T + b, 0, 1), centers, offsets)
             generated = generated.clone()
             generated[painted] = torch.tensor(colors, dtype=generated.dtype, device=generated.device)
-    log(f"photo projected: overlap {iou:.2f}, colour error {info.get('color_error_before', 0):.3f} -> "
-        f"{info.get('color_error_after', 0):.3f}")
+    if iou < MIN_OVERLAP:
+        info["used"] = "colours"
+        log(f"photo overlap {iou:.2f} < {MIN_OVERLAP}: colours matched to the photo, photo not projected; "
+            f"colour error {info.get('color_error_before', 0):.3f} -> {info.get('color_error_after', 0):.3f}")
+        return generated, weight_sum > 1e-8, info
+
+    # Where the shape does not match the photo, keep the (colour-matched) model's own colours.
+    matched = render_texture(render, generated, p_elev, p_azim, res)
+    sigma = res / 160
+    d_e = np.linalg.norm(_lab(cv2.GaussianBlur(rgb, (0, 0), sigma)) - _lab(cv2.GaussianBlur(matched, (0, 0), sigma)), axis=1)
+    agree = np.clip(1 - (d_e.reshape(res, res) - AGREE_DE[0]) / (AGREE_DE[1] - AGREE_DE[0]), 0, 1).astype(np.float32)
+    inside = cover > 0.5
+    info["agreement"] = round(float(agree[inside].mean()) if inside.any() else 0.0, 3)
+    photo_agree, _, _ = render.back_project((cover * agree)[..., None], p_elev, p_azim)
+    photo_w = PHOTO_WEIGHT * facing ** 2 * torch.clamp(photo_agree, 0, 1) ** 2
+    info["used"] = "projected"
+    log(f"photo projected: overlap {iou:.2f}, agrees with the model on {info['agreement']:.0%} of it, colour error "
+        f"{info.get('color_error_before', 0):.3f} -> {info.get('color_error_after', 0):.3f}")
 
     total = weight_sum + photo_w
     texture = (generated * weight_sum + photo_tex * photo_w) / torch.clamp(total, min=1e-8)

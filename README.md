@@ -99,9 +99,11 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    model seen from every 10° around and from -10° to 30° up, then refines). It then lines the photo up,
    corrects small local offsets with optical flow, projects it onto the surfaces that face that camera,
    and colour-matches the painted parts the photo does not show (one colour transform, then per-colour
-   corrections, so purple spikes turn pink without changing a green body). If the shape came out too
-   different from the photo (outline overlap below 80 % from every angle), it falls back to Tencent's
-   bake. `engine.log` records the camera, overlap and colour error for each model.
+   corrections, so purple spikes turn pink without changing a green body). Where the photo disagrees
+   with the colour-matched model (the shape differs there), the model's own colours are kept. How much
+   is used depends on the best outline overlap: 70 % or more, everything; 60–70 %, the colour match
+   only; below 60 %, Tencent's bake. The result card says which happened, and `engine.log` records the
+   camera, overlap and colour error.
 
 **What you need:** Windows 10/11, an NVIDIA graphics card with at least 6 GB of memory and driver 560 or
 newer, 16 GB of system memory or more, about 25 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB

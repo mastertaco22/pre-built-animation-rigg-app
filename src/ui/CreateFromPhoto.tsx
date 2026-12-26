@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  acceptLicense, cancel, choosePhoto, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, generate,
+  acceptLicense, cancel, choosePhoto, describePhotoUse, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, generate,
   installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setOptions, useCreate
 } from '../state/create'
 
@@ -206,7 +206,7 @@ function Result (): ReactElement {
       <dl className="stats">
         <dt>Triangles</dt><dd>{r.stats.triangles.toLocaleString()} <em>(from {r.stats.highTriangles.toLocaleString()})</em></dd>
         <dt>Vertices</dt><dd>{r.stats.vertices.toLocaleString()}</dd>
-        <dt>Texture</dt><dd>{r.stats.textured ? 'painted' : 'none'}</dd>
+        <dt>Texture</dt><dd data-testid="photo-use">{r.stats.textured ? describePhotoUse(r.stats.photo) : 'none'}</dd>
         <dt>Time</dt><dd>{formatSeconds(r.stats.seconds)} <em>(shape {t.shape ?? 0} s{t.texture !== undefined ? `, texture ${t.texture} s` : ''})</em></dd>
         {r.stats.peakMB !== null && <><dt>GPU memory</dt><dd>{(r.stats.peakMB / 1024).toFixed(1)} GB peak</dd></>}
       </dl>
