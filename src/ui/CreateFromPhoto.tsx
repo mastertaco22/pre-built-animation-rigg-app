@@ -166,6 +166,10 @@ function Workbench () {
           <input type="checkbox" checked={s.textured} disabled={working} onChange={e => setOptions({ textured: e.target.checked })} />
           Paint texture
         </label>
+        <label className="check" title="Bakes your photo itself into the texture and matches the painted colours to it. Turn off to get Hunyuan3D's own texture.">
+          <input type="checkbox" checked={s.photoMatch} disabled={working || !s.textured} onChange={e => setOptions({ photoMatch: e.target.checked })} data-testid="photo-match" />
+          Match texture to photo
+        </label>
         <label className="field">
           <span>Texture size</span>
           <select className="select" value={s.texture} disabled={working || !s.textured} onChange={e => setOptions({ texture: Number(e.target.value) as 1024 | 2048 })}>

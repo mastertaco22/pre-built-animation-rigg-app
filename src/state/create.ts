@@ -39,6 +39,8 @@ export interface PhotoUse {
   elevation?: number
   azimuth?: number
   agreement?: number
+  likeness?: number
+  reason?: string
   color_error_before?: number
   color_error_after?: number
 }
@@ -48,7 +50,7 @@ export function describePhotoUse (p: PhotoUse | undefined): string {
   const pct = (x: number | undefined): string => `${Math.round((x ?? 0) * 100)} %`
   if (p?.used === undefined) return 'painted from generated views only'
   const fit = `outline match ${pct(p.overlap)}`
-  if (p.used === 'no') return `photo not used (${fit}: the shape came out too different; try another Variation)`
+  if (p.used === 'no') return `photo not used, Hunyuan3D's own texture kept (${p.reason ?? fit}). Another Variation may fit better.`
   if (p.used === 'colours') return `colours matched to the photo (${fit}, too low to paint the photo on)`
   const az = Math.round(p.azimuth ?? 0)
   const side = az === 0 ? 'from the front' : `${Math.abs(az)}° to the ${az > 0 ? 'side' : 'other side'}`
@@ -69,7 +71,7 @@ export interface EngineBridge {
   install: () => Promise<EngineResult<EngineStatus>>
   downloadModels: () => Promise<EngineResult<EngineStatus>>
   cutout: (data: Uint8Array, name: string, keepBackground: boolean) => Promise<EngineResult<{ png: Uint8Array, coverage: number }>>
-  generate: (o: { faces: number, texture: number, textured: boolean, seed: number }) => Promise<EngineResult<{ glb: Uint8Array, stats: GenerateStats }>>
+  generate: (o: { faces: number, texture: number, textured: boolean, seed: number, photoMatch: boolean }) => Promise<EngineResult<{ glb: Uint8Array, stats: GenerateStats }>>
   cancel: () => Promise<EngineResult<boolean>>
   openFolder: () => Promise<EngineResult<string>>
   log: () => Promise<EngineResult<string>>
@@ -103,6 +105,8 @@ interface CreateState {
   faces: number
   texture: 1024 | 2048
   textured: boolean
+  /** Bake the photo itself into the texture (engine/photo_bake.py); off = Tencent's bake. */
+  photoMatch: boolean
   seed: number
   result: { name: string, glb: Uint8Array, stats: GenerateStats } | null
   licenseAccepted: boolean
@@ -124,6 +128,7 @@ export const useCreate = create<CreateState>(() => ({
   faces: 3400,
   texture: 2048,
   textured: true,
+  photoMatch: true,
   seed: 1234,
   result: null,
   licenseAccepted: readLicense()
@@ -219,7 +224,7 @@ export async function setKeepBackground (keep: boolean): Promise<void> {
   if (lastPhoto !== null) await makeCutout(lastPhoto.data, lastPhoto.name)
 }
 
-export function setOptions (p: Partial<Pick<CreateState, 'faces' | 'texture' | 'textured' | 'seed'>>): void { set(p) }
+export function setOptions (p: Partial<Pick<CreateState, 'faces' | 'texture' | 'textured' | 'photoMatch' | 'seed'>>): void { set(p) }
 
 export function baseName (photoName: string | null): string {
   const b = (photoName ?? 'model').replace(/\.[^.]+$/, '').replace(/[^\w\- ]+/g, '').trim()
@@ -228,8 +233,8 @@ export function baseName (photoName: string | null): string {
 
 export async function generate (): Promise<void> {
   if (engine === null || get().cutoutUrl === null) return
-  const { faces, texture, textured, seed } = get()
-  const r = await runBusy('generate', () => engine.generate({ faces, texture, textured, seed }))
+  const { faces, texture, textured, photoMatch, seed } = get()
+  const r = await runBusy('generate', () => engine.generate({ faces, texture, textured, photoMatch, seed }))
   if (r !== null) {
     set({ result: { name: baseName(get().photoName), glb: r.glb, stats: r.stats } })
     toast('success', 'Model created', `${r.stats.triangles.toLocaleString()} triangles in ${formatSeconds(r.stats.seconds)}`)

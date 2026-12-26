@@ -102,8 +102,12 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    corrections, so purple spikes turn pink without changing a green body). Where the photo disagrees
    with the colour-matched model (the shape differs there), the model's own colours are kept. How much
    is used depends on the best outline overlap: 70 % or more, everything; 60–70 %, the colour match
-   only; below 60 %, Tencent's bake. The result card says which happened, and `engine.log` records the
-   camera, overlap and colour error.
+   only; below 60 %, Tencent's bake. A creature looks almost the same in outline from the front-left
+   and the back-left, so the camera is chosen by colours as well; if no view looks like the photo,
+   the colours disagree, or the photo agrees with the model on less than 70 %, the photo is not used
+   at all (a photo placed on the wrong side would repaint the whole model). The result card says what
+   happened, and `engine.log` records the camera, overlap and colour error. The option "Match texture
+   to photo" turns all of this off.
 
 **What you need:** Windows 10/11, an NVIDIA graphics card with at least 6 GB of memory and driver 560 or
 newer, 16 GB of system memory or more, about 25 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB

@@ -181,15 +181,32 @@ def test_photo_bake() -> None:
     seen = photo_bake.silhouette(render, 20, 40, 256)
     shot = np.zeros((256, 256, 4), np.uint8)
     shot[seen] = [200, 120, 90, 255]
-    elev, azim, iou, _ = photo_bake.find_photo_view(render, shot)
+    elev, azim, iou, _, _ = photo_bake.find_photo_view(render, shot)
     check(iou > 0.95, f"photo camera search: found elevation {elev:g}, azimuth {azim:g} "
                       f"(photo taken at 20, 40), outline overlap {iou:.3f}")
+
+    # Front or back: a box looks the same from 35 degrees and from 145; its colours do not. A photo
+    # from 35 must be put at 35 (the wrong side repaints the whole model with the photo's colours).
+    render = MeshRender(default_resolution=256, texture_size=256, device=dev)
+    render.load_mesh(mesh_uv_wrap(trimesh.creation.box(extents=[0.6, 0.6, 1.0])))
+    elevs, azims, weights = [0, 0, 0, 0, 90, -90], [0, 90, 180, 270, 0, 180], [1, 0.1, 0.5, 0.1, 0.05, 0.05]
+    sides = [(220, 40, 40), (40, 180, 60), (40, 60, 220), (230, 200, 40), (200, 200, 200), (90, 90, 90)]
+    views = [Image.new("RGB", (256, 256), c) for c in sides]
+    painted, _, _ = photo_bake.bake(render, views, elevs, azims, weights, 4, None)
+    shot = np.zeros((256, 256, 4), np.uint8)
+    shot[..., :3] = (np.clip(photo_bake.render_texture(render, painted, 0, 35, 256), 0, 1) * 255).astype(np.uint8)
+    shot[..., 3] = photo_bake.silhouette(render, 0, 35, 256) * 255
+    twin = photo_bake.fit_photo(photo_bake._photo_alpha(shot)[0], photo_bake.silhouette(render, 0, 145, photo_bake.FIT))[0]
+    elev, azim, iou, _, like = photo_bake.find_photo_view(render, shot, texture=painted)
+    check(abs(azim - 35) <= 5 and like > 0.9,
+          f"photo camera search, front or back: found azimuth {azim:g} (photo taken at 35; outline from 145 "
+          f"overlaps {twin:.2f} too), colours alike on {like:.0%}")
 
     # Whole bake on a sphere: generated views in a drifted colour, a photo in the true colour.
     render = MeshRender(default_resolution=256, texture_size=256, device=dev)
     render.load_mesh(mesh_uv_wrap(trimesh.creation.icosphere(subdivisions=4)))
     elevs, azims, weights = [0, 0, 0, 0, 90, -90], [0, 90, 180, 270, 0, 180], [1, 0.1, 0.5, 0.1, 0.05, 0.05]
-    drift, true = (0.45, 0.30, 0.60), (0.80, 0.30, 0.55)  # purple where the photo is pink
+    drift, true = (0.66, 0.30, 0.62), (0.80, 0.30, 0.55)  # purplish where the photo is pink
     views = [Image.new("RGB", (256, 256), tuple(int(c * 255) for c in drift)) for _ in elevs]
     photo = np.zeros((256, 256, 4), np.uint8)
     disc = photo_bake.silhouette(render, 0, 0, 256)
@@ -204,6 +221,13 @@ def test_photo_bake() -> None:
     check(info.get("overlap", 0) > 0.9 and e_kept < 0.5 * e_plain,
           f"bake with the photo: colour error {e_plain:.3f} -> {e_kept:.3f} over the whole texture "
           f"(overlap {info.get('overlap', 0):.2f})")
+
+    # A photo that does not show this model (wrong side, or another creature) must not repaint it.
+    other = np.zeros((256, 256, 4), np.uint8)
+    other[disc] = [40, 200, 60, 255]
+    kept, _, info = photo_bake.bake(render, views, elevs, azims, weights, 4, other)
+    check(info.get("used") == "no" and float((kept - plain).abs().max()) < 1e-6,
+          f"a photo that does not match is not used: {info.get('reason', info.get('used'))}")
 
 
 def make_test_photo(path: str) -> None:

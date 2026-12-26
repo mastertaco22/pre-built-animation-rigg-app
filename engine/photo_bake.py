@@ -44,6 +44,20 @@ MIN_OVERLAP_COLOR = 0.60
 # Delta E, compared slightly blurred) the photo fades out: there the shape does not match the photo
 # (a spike of the photo falls on the body of the model), and the model's own colours are kept.
 AGREE_DE = (14.0, 34.0)
+# Below this share the projected photo is not trusted at all (agreement after the colour match).
+MIN_AGREEMENT = 0.7
+# Above this mean colour difference (0..1 RGB) between the photo and the generated texture where both
+# see the model, they do not show the same parts: the photo is not used.
+MAX_COLOR_ERROR = 0.11
+# Camera choice by colours: a photo pixel "looks like" the model within this Lab Delta E; views whose
+# outline overlap is within LIKE_IOU_SLACK of the best compete on that likeness; below MIN_LIKENESS
+# the photo is not used (the camera is not certain, and the wrong one paints the wrong parts).
+LIKE_DE = 20.0
+LIKE_IOU_SLACK = 0.06
+MIN_LIKENESS = 0.45
+# A per-colour correction larger than this (Lab Delta E) is shrunk to it: a texture should be
+# corrected towards the photo, never repainted by a bad match.
+MAX_COLOR_SHIFT = 25.0
 # How strongly the colour transform is held to "no change" (relative to the number of texels).
 COLOR_HOLD = 0.01
 # How much of the cut-out's edge is not used, as a fraction of the subject's size.
@@ -166,14 +180,39 @@ def align_photo(rgba: np.ndarray, sil: np.ndarray) -> Tuple[np.ndarray, np.ndarr
     return rgb, cover, iou
 
 
-def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None) -> Tuple[float, float, float, np.ndarray]:
-    """The camera (elevation, azimuth) whose view of the model matches the photo's outline best.
-    Every SEARCH_AZIM_STEP degrees at each SEARCH_ELEVS height with a quick box fit, then a full fit
-    for the five best, then 5-degree steps around the winner. Returns elev, azim, overlap and the
-    photo-to-view matrix (at FIT size, for the full-size photo)."""
+def photo_likeness(rgba: np.ndarray, m: np.ndarray, reference: np.ndarray) -> float:
+    """How much the photo, placed by `m` (photo-to-view at FIT size, full-size photo pixels), looks like
+    `reference` (the generated texture seen from the same camera, R x R x 3): the share of the photo
+    whose colour, slightly blurred and less the overall tint, is within LIKE_DE of the model's (Lab
+    Delta E). An outline alone
+    cannot tell a symmetric creature's front from its back, or left from right; the colours can."""
+    import cv2
+
+    res = reference.shape[0]
+    rgb, cover = warp_photo(rgba, m, FIT, res)
+    inside = (cover > 0.5) & (reference.sum(-1) > 0)
+    if inside.sum() < 64:
+        return 0.0
+    blur = lambda x: cv2.GaussianBlur(x, (0, 0), res / 128)
+    diff = _lab(blur(rgb)[inside]) - _lab(blur(reference)[inside])
+    diff -= np.median(diff, axis=0)  # an overall tint (the photo's lighting) is not a different part
+    return float((np.linalg.norm(diff, axis=1) < LIKE_DE).mean())
+
+
+def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
+                    texture=None) -> Tuple[float, float, float, np.ndarray, float]:
+    """The camera (elevation, azimuth) from which the model looks like the photo.
+
+    Every SEARCH_AZIM_STEP degrees at each SEARCH_ELEVS height with a quick box fit of the outline,
+    then a full outline fit for the best and for their mirror and front/back twins (a symmetric
+    creature has almost the same outline from 35 degrees and from 145). With `texture` (the
+    generated texture) the colours then decide among the views whose outline fits nearly as well as
+    the best, and 5-degree steps refine around the winner. Returns elev, azim, overlap, the
+    photo-to-view matrix (at FIT size, for the full-size photo) and the likeness (photo_likeness;
+    1.0 without a texture)."""
     alpha, k = _photo_alpha(rgba)
     if (alpha > 0.5).sum() < 16:
-        return 0.0, 0.0, 0.0, np.eye(3)[:2]
+        return 0.0, 0.0, 0.0, np.eye(3)[:2], 0.0
     to_full = np.array([[k, 0, 0], [0, k, 0], [0, 0, 1]])
     quick: List[Tuple[float, float, float]] = []
     for elev in SEARCH_ELEVS:
@@ -184,27 +223,48 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None) -> Tupl
             s, cp, cv = _bbox_fit(alpha, sil)
             quick.append((_overlap(alpha, sil, _photo_to_view(s, cp[0], cp[1], cv[0], cv[1])), elev, azim))
     quick.sort(reverse=True)
-    best = (0.0, 0.0, 0.0, np.eye(3)[:2])
-    tried = set()
+    fits: Dict[Tuple[float, float], Tuple[float, np.ndarray]] = {}
+    likes: Dict[Tuple[float, float], float] = {}
 
-    def full(elev: float, azim: float) -> None:
-        nonlocal best
-        if (elev, azim) in tried:
-            return
-        tried.add((elev, azim))
-        iou, m = fit_photo(alpha, silhouette(render, elev, azim, FIT))
-        if iou > best[0]:
-            best = (iou, elev, azim, m)
+    def wrap(a: float) -> float:
+        return float((a + 180) % 360 - 180)
 
-    for _, elev, azim in quick[:5]:
-        full(elev, azim)
-    _, e0, a0, _ = best
+    def full(elev: float, azim: float) -> Tuple[float, np.ndarray]:
+        key = (float(elev), wrap(azim))
+        if key not in fits:
+            fits[key] = fit_photo(alpha, silhouette(render, key[0], key[1], FIT))
+        return fits[key]
+
+    def like(elev: float, azim: float) -> float:
+        key = (float(elev), wrap(azim))
+        if texture is None:
+            return 1.0
+        if key not in likes:
+            reference = render_texture(render, texture, key[0], key[1], FIT)
+            likes[key] = photo_likeness(rgba, full(*key)[1] @ to_full, reference)
+        return likes[key]
+
+    for _, elev, azim in quick[:6]:
+        for a in (azim, 180 - azim, -azim, azim + 180):  # itself, front/back twin, mirror twins
+            full(elev, a)
+    best_iou = max(v[0] for v in fits.values())
+
+    def score(key: Tuple[float, float]) -> float:
+        # Outline must be close to the best; among those, the colours decide.
+        iou = fits[key][0]
+        return -1.0 if iou < best_iou - LIKE_IOU_SLACK else like(*key) + 0.25 * iou
+
+    e0, a0 = max(list(fits), key=score)
     for de in (-5, 0, 5):
         for da in (-5, 0, 5):
             full(e0 + de, a0 + da)
-    iou, elev, azim, m = best
-    log(f"photo camera: elevation {elev:g}, azimuth {azim:g} (overlap {iou:.2f})")
-    return elev, azim, iou, m @ to_full
+    near = [key for key in fits if abs(key[0] - e0) <= 5 and abs(wrap(key[1] - a0)) <= 5]
+    elev, azim = max(near, key=lambda key: fits[key][0] + (0.25 * like(*key) if texture is not None else 0))
+    iou, m = fits[(elev, azim)]
+    likeness = like(elev, azim)
+    log(f"photo camera: elevation {elev:g}, azimuth {azim:g} (outline overlap {iou:.2f}, colours alike on "
+        f"{likeness:.0%}" + ("" if texture is not None else ", no texture to compare") + ")")
+    return elev, azim, iou, m @ to_full, likeness
 
 
 def refine_with_flow(rgb: np.ndarray, cover: np.ndarray, reference: np.ndarray,
@@ -328,13 +388,21 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
     if photo_rgba is None:
         return generated, weight_sum > 1e-8, info
     res = render.default_resolution[0]
-    p_elev, p_azim, iou, m = find_photo_view(render, photo_rgba, log)
-    info.update(overlap=round(iou, 3), elevation=p_elev, azimuth=p_azim)
-    if iou < MIN_OVERLAP_COLOR:
+    original = generated
+    p_elev, p_azim, iou, m, likeness = find_photo_view(render, photo_rgba, log, texture=generated)
+    info.update(overlap=round(iou, 3), elevation=p_elev, azimuth=p_azim, likeness=round(likeness, 3))
+
+    def unused(why: str):
         info["used"] = "no"
-        log(f"photo overlap {iou:.2f} < {MIN_OVERLAP_COLOR}: the shape differs too much from the photo, "
-            "using the generated views only")
-        return generated, weight_sum > 1e-8, info
+        info["reason"] = why
+        log(f"photo not used: {why}; keeping the texture painted from the generated views")
+        return original, weight_sum > 1e-8, info
+
+    if iou < MIN_OVERLAP_COLOR:
+        return unused(f"outline overlap {iou:.2f} < {MIN_OVERLAP_COLOR}, the shape differs too much from the photo")
+    if likeness < MIN_LIKENESS:
+        return unused(f"no view of the model looks like the photo (best {likeness:.0%} alike), "
+                      "so where the photo belongs is not certain")
     # Trim the cut-out's edge (about 1.5 % of the subject's size): it often keeps a halo of the old
     # background, which would be painted onto the model's outline.
     edge = photo_rgba.copy()
@@ -372,20 +440,20 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
         # 2. ... then per-colour corrections on top (purple spikes -> pink, without touching the greens).
         moved = np.clip(src @ a.T + b, 0, 1)
         centers, offsets = fit_palette(moved, dst)
+        size = np.linalg.norm(offsets, axis=1, keepdims=True)
+        offsets = offsets * np.minimum(1.0, MAX_COLOR_SHIFT / np.maximum(size, 1e-6))
+        info["largest_color_shift"] = round(float(size.max()), 1)
         after = float(np.abs(apply_palette(moved, centers, offsets) - dst).mean())
         info["color_error_before"], info["color_error_after"] = round(before, 4), round(after, 4)
+        if before > MAX_COLOR_ERROR:
+            return unused(f"the photo's colours differ too much from the model's ({before:.3f}), "
+                          "so it does not show the parts it seems to")
         if after < before:
             painted = (weight_sum > 1e-8)[..., 0]
             colors = generated[painted].cpu().numpy().astype(np.float64)
             colors = apply_palette(np.clip(colors @ a.T + b, 0, 1), centers, offsets)
             generated = generated.clone()
             generated[painted] = torch.tensor(colors, dtype=generated.dtype, device=generated.device)
-    if iou < MIN_OVERLAP:
-        info["used"] = "colours"
-        log(f"photo overlap {iou:.2f} < {MIN_OVERLAP}: colours matched to the photo, photo not projected; "
-            f"colour error {info.get('color_error_before', 0):.3f} -> {info.get('color_error_after', 0):.3f}")
-        return generated, weight_sum > 1e-8, info
-
     # Where the shape does not match the photo, keep the (colour-matched) model's own colours.
     matched = render_texture(render, generated, p_elev, p_azim, res)
     sigma = res / 160
@@ -393,6 +461,14 @@ def bake(render, views, elevs, azims, weights, exp: float, photo_rgba: Optional[
     agree = np.clip(1 - (d_e.reshape(res, res) - AGREE_DE[0]) / (AGREE_DE[1] - AGREE_DE[0]), 0, 1).astype(np.float32)
     inside = cover > 0.5
     info["agreement"] = round(float(agree[inside].mean()) if inside.any() else 0.0, 3)
+    if info["agreement"] < MIN_AGREEMENT:
+        return unused(f"the photo agrees with the model on only {info['agreement']:.0%} of it")
+    if iou < MIN_OVERLAP:
+        info["used"] = "colours"
+        log(f"photo overlap {iou:.2f} < {MIN_OVERLAP}: colours matched to the photo, photo not projected; "
+            f"colour error {info.get('color_error_before', 0):.3f} -> {info.get('color_error_after', 0):.3f}")
+        return generated, weight_sum > 1e-8, info
+
     photo_agree, _, _ = render.back_project((cover * agree)[..., None], p_elev, p_azim)
     photo_w = PHOTO_WEIGHT * facing ** 2 * torch.clamp(photo_agree, 0, 1) ** 2
     info["used"] = "projected"

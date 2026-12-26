@@ -341,6 +341,7 @@ def photo_paint_class():
 
     class PhotoPaint(Hunyuan3DPaintPipeline):
         bake_info: Dict[str, Any] = {}
+        use_photo = True  # False: Tencent's bake (the "Match texture to photo" option off)
 
         @torch.no_grad()
         def __call__(self, mesh, image):
@@ -357,7 +358,7 @@ def photo_paint_class():
                            + {-20: 0, 0: 12, 20: 24, -90: 36, 90: 40}[elev] for azim, elev in zip(azims, elevs)]
             views = self.models["multiview_model"]([prompt], normal_maps + position_maps, camera_info)
             views = [v.resize((cfg.render_size, cfg.render_size)) for v in views]
-            rgba = np.asarray(photo.convert("RGBA")) if photo.mode in ("RGBA", "LA", "P") else None
+            rgba = np.asarray(photo.convert("RGBA")) if self.use_photo and photo.mode in ("RGBA", "LA", "P") else None
             texture, mask, self.bake_info = photo_bake.bake(
                 self.render, views, elevs, azims, weights, cfg.bake_exp, rgba,
                 log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
@@ -574,7 +575,7 @@ class Engine:
 
     # ---------------------------------------------------------- generate
     def generate(self, cutout_path: str, out_path: str, faces: int, texture: int, textured: bool,
-                 seed: int, octree: int, progress: Progress) -> Dict[str, Any]:
+                 seed: int, octree: int, progress: Progress, photo_match: bool = True) -> Dict[str, Any]:
         import torch
         from PIL import Image
         from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover
@@ -614,6 +615,7 @@ class Engine:
             photo_info: Dict[str, Any] = {}
             if textured:
                 paint = self._load_paint(texture, progress)
+                paint.use_photo = photo_match
                 progress("texture", {"message": "Painting the texture (this is the slow part)…"})
                 t = time.time()
                 mesh = paint(mesh, image=image)
