@@ -228,3 +228,28 @@ h2, h3 { margin: 0; }
 .stats dt { color: var(--text-dim); }
 .stats dd { margin: 0; }
 .stats em { color: var(--text-faint); font-style: normal; }
+
+/* photo preparation and touch-up */
+.prep { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.prep-notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.prep-notes li { padding: 6px 8px; border-radius: 6px; background: #1c2530; color: var(--text); }
+.prep-notes li.warn { background: #2d2417; color: #f3d9a4; }
+.prep-notes li::before { content: 'ℹ '; }
+.prep-notes li.warn::before { content: '⚠ '; }
+.touchup-backdrop { position: fixed; inset: 0; background: rgba(5, 4, 10, 0.75); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.touchup { background: var(--panel, #17141f); border: 1px solid #2e2840; border-radius: 12px; padding: 16px; width: min(760px, 94vw); max-height: 94vh; display: flex; flex-direction: column; gap: 10px; }
+.touchup-head h2 { margin: 0 0 4px; }
+.touchup-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.touchup-tools .seg { display: inline-flex; border: 1px solid #3a3350; border-radius: 8px; overflow: hidden; }
+.touchup-tools .seg button { background: transparent; color: var(--text); border: 0; padding: 6px 12px; cursor: pointer; }
+.touchup-tools .seg button.on { background: #5b47d6; color: #fff; }
+.touchup-tools kbd { font-size: 10px; opacity: 0.7; margin-left: 4px; }
+.field.inline { display: inline-flex; align-items: center; gap: 6px; }
+.touchup-stage { position: relative; width: min(560px, 80vh); aspect-ratio: 1; margin: 0 auto; border-radius: 8px; overflow: hidden; cursor: none; }
+.touchup-ghost { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.22; pointer-events: none; }
+.touchup-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.touchup-cursor { position: absolute; border: 2px solid #fff; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; box-shadow: 0 0 0 1px #000; }
+.touchup-cursor.erase { border-color: #ff7a7a; }
+.touchup-cursor.restore { border-color: #7affb0; }
+.touchup-stage .ph { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+.touchup-foot { display: flex; justify-content: flex-end; gap: 8px; }

@@ -98,7 +98,9 @@ def main() -> None:
                 download_models(progress)
                 result = engine.info()
             elif cmd == "cutout":
-                result = engine.cutout(msg["image"], msg["out"], bool(msg.get("keepBackground", False)))
+                result = engine.cutout(msg["image"], msg["out"], bool(msg.get("keepBackground", False)),
+                                       upscale=bool(msg.get("upscale", True)), tidy=bool(msg.get("tidy", True)),
+                                       source_out=msg.get("sourceOut"))
             elif cmd == "generate":
                 result = engine.generate(
                     msg["image"], msg["out"],
@@ -106,7 +108,8 @@ def main() -> None:
                     textured=bool(msg.get("textured", True)), seed=int(msg.get("seed", 1234)),
                     octree=int(msg.get("octree", 256)), progress=progress,
                     photo_match=bool(msg.get("photoMatch", True)),
-                    clean_colors=bool(msg.get("cleanColors", True)))
+                    clean_colors=bool(msg.get("cleanColors", True)),
+                    mirror_hidden=bool(msg.get("mirrorHidden", True)))
             elif cmd == "quit":
                 send({"id": cmd_id, "ok": True, "result": None})
                 return

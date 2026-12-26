@@ -515,6 +515,133 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
     return texture, total > 1e-8, info
 
 
+# Mirror (mirror_hidden_side): the side of the model the photo does not show is painted only from
+# the generated views, which often invent blotches and stray marks there. Creatures are left-right
+# symmetric, so it takes the colours of the matching point on the photo's side instead.
+MIRROR_SEEN = (0.30, 0.65)    # photo camera's cosine on a texel: not seen at or below, fully seen above
+MIRROR_MATCH = 0.01           # a mirrored point must be this close to the surface (share of the model's size)
+MIRROR_MIN_SYMMETRIC = 0.6    # share of the surface that must be mirror-symmetric to mirror at all
+MIRROR_NORMAL = 0.5           # the mirrored surface must face the same way (dot of normals)
+
+
+def _texel_features(render, per_vertex):
+    """Per-vertex values (N x C torch, indexed like render.vtx_pos) interpolated to every texel."""
+    import torch
+
+    feat = torch.zeros((render.vtx_uv.shape[0], per_vertex.shape[1]), dtype=torch.float32, device=per_vertex.device)
+    feat[render.uv_idx.long().reshape(-1)] = per_vertex[render.pos_idx.long().reshape(-1)].float()
+    return render.uv_feature_map(feat)
+
+
+def find_mirror_plane(points: np.ndarray, seed: int = 0) -> Tuple[np.ndarray, float, float]:
+    """The vertical plane (z is up) the surface `points` (N x 3) is most mirror-symmetric about.
+    Returns its normal, its offset (plane: x . normal = offset) and the share of the surface that
+    lands within MIRROR_MATCH of the surface when mirrored."""
+    from scipy.spatial import cKDTree
+
+    rng = np.random.default_rng(seed)
+    size = float(np.linalg.norm(points.max(0) - points.min(0)))
+    tree = cKDTree(points)
+    probe = points[rng.choice(len(points), min(4000, len(points)), replace=False)]
+    center = points.mean(0)
+
+    def score(theta: float, off: float) -> Tuple[float, float]:
+        n = np.array([np.cos(theta), np.sin(theta), 0.0])
+        d = (probe - center) @ n - off
+        dist, _ = tree.query(probe - 2 * d[:, None] * n)
+        dist = dist / size
+        return float(np.minimum(dist, 0.05).mean()), float((dist < MIRROR_MATCH).mean())
+
+    best = min(((score(t, 0.0)[0], t, 0.0) for t in np.radians(np.arange(0, 180, 3))))
+    _, t0, _ = best
+    for t in t0 + np.radians(np.arange(-3, 3.01, 0.5)):
+        for off in np.linspace(-0.04, 0.04, 9) * size:
+            best = min(best, (score(t, off)[0], t, off))
+    _, theta, off = best
+    n = np.array([np.cos(theta), np.sin(theta), 0.0])
+    return n, float(off + center @ n), score(theta, off)[1]
+
+
+def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
+                       log: Log = lambda _: None) -> Tuple["object", "object", Dict[str, Any]]:
+    """Paints the texels the photo camera does not see with the colours of their mirror image on the
+    side it does see, where the model is mirror-symmetric (a leg in another pose keeps its own).
+    `texture` T x T x 3 and `mask` T x T x 1 (painted texels) as bake() returns them."""
+    import torch
+    from scipy.spatial import cKDTree
+
+    info: Dict[str, Any] = {}
+    pos = _texel_features(render, render.vtx_pos)
+    covered = _texel_features(render, torch.ones_like(render.vtx_pos[:, :1]))[..., 0] > 0.5
+    import trimesh
+
+    normals = torch.tensor(trimesh.geometry.mean_vertex_normals(
+        vertex_count=render.vtx_pos.shape[0], faces=render.pos_idx.cpu().numpy(),
+        face_normals=trimesh.triangles.normals(render.vtx_pos[render.pos_idx.long()].cpu().numpy())[0]),
+        dtype=torch.float32, device=render.vtx_pos.device)
+    nrm = _texel_features(render, normals)
+    # Projected at the texture's size, so every texel the camera sees gets a value.
+    res = max(render.default_resolution[0], int(texture.shape[0]))
+    _, cos, _ = render.back_project(np.ones((res, res, 1), np.float32), p_elev, p_azim)
+    seen = torch.clamp((cos[..., 0] - MIRROR_SEEN[0]) / (MIRROR_SEEN[1] - MIRROR_SEEN[0]), 0, 1)
+    # Close pinholes the projection leaves (a texel between two picture pixels).
+    seen = torch.nn.functional.max_pool2d(seen[None, None], 3, 1, 1)[0, 0]
+
+    cov = covered.cpu().numpy()
+    P = pos.cpu().numpy()[cov].astype(np.float64)
+    N = nrm.cpu().numpy()[cov].astype(np.float64)
+    N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-8)
+    S = seen.cpu().numpy()[cov]
+    if len(P) < 1000:
+        info["mirrored"] = 0.0
+        return texture, mask, info
+    rng = np.random.default_rng(0)
+    sample = P[rng.choice(len(P), min(40000, len(P)), replace=False)]
+    normal, offset, symmetric = find_mirror_plane(sample)
+    info["symmetric"] = round(symmetric, 3)
+    size = float(np.linalg.norm(P.max(0) - P.min(0)))
+    if symmetric < MIRROR_MIN_SYMMETRIC:
+        log(f"hidden side not mirrored: the model is mirror-symmetric on only {symmetric:.0%} of it")
+        info["mirrored"] = 0.0
+        return texture, mask, info
+
+    src = S > 0.5
+    targets = np.nonzero(S < 1.0)[0]
+    tree = cKDTree(P[src])
+    src_index = np.nonzero(src)[0]
+    d = P[targets] @ normal - offset
+    q = P[targets] - 2 * d[:, None] * normal
+    qn = N[targets] - 2 * (N[targets] @ normal)[:, None] * normal
+    # Bounded search: most mirrored points (the back, the belly) have no partner on the photo's side.
+    dist, idx = tree.query(q, k=4, distance_upper_bound=MIRROR_MATCH * size, workers=-1)
+    found = np.isfinite(dist)
+    idx = np.where(found, idx, 0)
+    dist = np.where(found, dist, np.inf)
+    # The nearest of the 4 whose surface faces the mirrored way (not the other face of a thin spike).
+    facing = (np.einsum("tkc,tc->tk", N[src_index[idx]], qn) >= MIRROR_NORMAL) & found
+    pick = np.argmax(facing, axis=1)
+    ok = facing[np.arange(len(pick)), pick]
+    chosen = src_index[idx[np.arange(len(pick)), pick]]
+    near = dist[np.arange(len(pick)), pick] / size
+    close = np.clip(2 - 2 * near / MIRROR_MATCH, 0, 1) * ok
+    # Mirror in proportion to how much better the mirrored point is seen than the texel itself.
+    w = close * np.clip(S[chosen] - S[targets], 0, 1)
+
+    flat = texture.reshape(-1, texture.shape[-1]).clone()
+    cov_index = torch.nonzero(covered.reshape(-1), as_tuple=False)[:, 0].cpu().numpy()
+    t_idx = torch.tensor(cov_index[targets], device=flat.device)
+    s_idx = torch.tensor(cov_index[chosen], device=flat.device)
+    wt = torch.tensor(w, dtype=flat.dtype, device=flat.device)[:, None]
+    flat[t_idx] = flat[t_idx] * (1 - wt) + flat[s_idx] * wt
+    new_mask = mask.reshape(-1).clone()
+    new_mask[t_idx[wt[:, 0] > 0.5]] = True
+    hidden = float((S < 0.5).mean())
+    info["mirrored"] = round(float((w > 0.5).sum()) / max(1, int((S < 0.5).sum())), 3)
+    log(f"hidden side mirrored from the photo's side: {info['mirrored']:.0%} of the {hidden:.0%} of the model the "
+        f"photo does not see (model mirror-symmetric on {symmetric:.0%})")
+    return flat.reshape(texture.shape), new_mask.reshape(mask.shape), info
+
+
 # Clean colours (the "game-art" look): edge-preserving flattening at FLAT_RADIUS texels (for a 2048
 # texture; scaled with the size) and FLAT_RANGE colour levels, FLAT_KEEP of the original mixed back
 # for soft shading, then saturation times FLAT_SATURATION.

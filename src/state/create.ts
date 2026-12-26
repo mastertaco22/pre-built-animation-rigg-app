@@ -43,6 +43,10 @@ export interface PhotoUse {
   reason?: string
   color_error_before?: number
   color_error_after?: number
+  /** Share of the hidden texels painted from their mirror image (photo_bake.mirror_hidden_side). */
+  mirrored?: number
+  /** Share of the model that is mirror-symmetric. */
+  symmetric?: number
 }
 
 /** One line for the result card: what the texture took from the photo. */
@@ -51,11 +55,17 @@ export function describePhotoUse (p: PhotoUse | undefined): string {
   if (p?.used === undefined) return 'painted from generated views only'
   const fit = `outline match ${pct(p.overlap)}`
   if (p.used === 'no') return `photo not used, Hunyuan3D's own texture kept (${p.reason ?? fit}). Another Variation may fit better.`
-  if (p.used === 'colours') return `colours matched to the photo (${fit}, too low to paint the photo on)`
+  const mirror = p.mirrored !== undefined && p.mirrored > 0
+    ? '; hidden side mirrored from the photo\'s side'
+    : p.symmetric !== undefined ? '; hidden side kept (the model is not mirror-symmetric)' : ''
+  if (p.used === 'colours') return `colours matched to the photo (${fit}, too low to paint the photo on)${mirror}`
   const az = Math.round(p.azimuth ?? 0)
   const side = az === 0 ? 'from the front' : `${Math.abs(az)}° to the ${az > 0 ? 'side' : 'other side'}`
-  return `photo painted on (taken ${side}, ${fit}, agrees on ${pct(p.agreement)})`
+  return `photo painted on (taken ${side}, ${fit}, agrees on ${pct(p.agreement)})${mirror}`
 }
+
+/** A finding of the photo preparation (engine/photo_prep.py). */
+export interface PrepNote { level: 'info' | 'warn', text: string }
 
 export interface EngineProgress {
   phase?: string
@@ -70,8 +80,9 @@ export interface EngineBridge {
   status: () => Promise<EngineResult<EngineStatus>>
   install: () => Promise<EngineResult<EngineStatus>>
   downloadModels: () => Promise<EngineResult<EngineStatus>>
-  cutout: (data: Uint8Array, name: string, keepBackground: boolean) => Promise<EngineResult<{ png: Uint8Array, coverage: number }>>
-  generate: (o: { faces: number, texture: number, textured: boolean, seed: number, photoMatch: boolean, cleanColors: boolean }) => Promise<EngineResult<{ glb: Uint8Array, stats: GenerateStats }>>
+  cutout: (data: Uint8Array, name: string, keepBackground: boolean, upscale: boolean, tidy: boolean) => Promise<EngineResult<{ png: Uint8Array, source: Uint8Array, coverage: number, notes: PrepNote[] }>>
+  setCutout: (png: Uint8Array) => Promise<EngineResult<boolean>>
+  generate: (o: { faces: number, texture: number, textured: boolean, seed: number, photoMatch: boolean, cleanColors: boolean, mirrorHidden: boolean }) => Promise<EngineResult<{ glb: Uint8Array, stats: GenerateStats }>>
   cancel: () => Promise<EngineResult<boolean>>
   openFolder: () => Promise<EngineResult<string>>
   log: () => Promise<EngineResult<string>>
@@ -101,7 +112,16 @@ interface CreateState {
   photoName: string | null
   photoUrl: string | null
   cutoutUrl: string | null
+  /** The picture behind the cut-out (same square, not cut), for the touch-up brush's restore. */
+  sourceUrl: string | null
+  prepNotes: PrepNote[]
+  /** True once the touch-up brush changed the cut-out. */
+  touchedUp: boolean
   keepBackground: boolean
+  /** Make small subjects 4x bigger (Real-ESRGAN) before the models see them. */
+  upscale: boolean
+  /** Remove parts of the cut-out not attached to the subject. */
+  tidy: boolean
   faces: number
   texture: 1024 | 2048
   textured: boolean
@@ -109,6 +129,8 @@ interface CreateState {
   photoMatch: boolean
   /** Flatten blotches into clean colour regions and lift saturation (photo_bake.clean_texture). */
   cleanColors: boolean
+  /** Paint the side the photo does not show from its mirror image (photo_bake.mirror_hidden_side). */
+  mirrorHidden: boolean
   seed: number
   result: { name: string, glb: Uint8Array, stats: GenerateStats } | null
   licenseAccepted: boolean
@@ -126,12 +148,18 @@ export const useCreate = create<CreateState>(() => ({
   photoName: null,
   photoUrl: null,
   cutoutUrl: null,
+  sourceUrl: null,
+  prepNotes: [],
+  touchedUp: false,
   keepBackground: false,
+  upscale: true,
+  tidy: true,
   faces: 3400,
   texture: 2048,
   textured: true,
   photoMatch: true,
   cleanColors: true,
+  mirrorHidden: true,
   seed: 1234,
   result: null,
   licenseAccepted: readLicense()
@@ -206,8 +234,8 @@ function revoke (url: string | null): void { if (url !== null) URL.revokeObjectU
 export async function choosePhoto (file: File): Promise<void> {
   if (engine === null) return
   const data = new Uint8Array(await file.arrayBuffer())
-  revoke(get().photoUrl); revoke(get().cutoutUrl)
-  set({ photoName: file.name, photoUrl: URL.createObjectURL(file), cutoutUrl: null, result: null })
+  revoke(get().photoUrl); revoke(get().cutoutUrl); revoke(get().sourceUrl)
+  set({ photoName: file.name, photoUrl: URL.createObjectURL(file), cutoutUrl: null, sourceUrl: null, prepNotes: [], touchedUp: false, result: null })
   await makeCutout(data, file.name)
 }
 
@@ -215,10 +243,16 @@ let lastPhoto: { data: Uint8Array, name: string } | null = null
 async function makeCutout (data: Uint8Array, name: string): Promise<void> {
   if (engine === null) return
   lastPhoto = { data, name }
-  const r = await runBusy('cutout', () => engine.cutout(data, name, get().keepBackground))
+  const { keepBackground, upscale, tidy } = get()
+  const r = await runBusy('cutout', () => engine.cutout(data, name, keepBackground, upscale, tidy))
   if (r !== null) {
-    revoke(get().cutoutUrl)
-    set({ cutoutUrl: URL.createObjectURL(new Blob([r.png as Uint8Array<ArrayBuffer>], { type: 'image/png' })) })
+    revoke(get().cutoutUrl); revoke(get().sourceUrl)
+    set({
+      cutoutUrl: URL.createObjectURL(new Blob([r.png as Uint8Array<ArrayBuffer>], { type: 'image/png' })),
+      sourceUrl: URL.createObjectURL(new Blob([r.source as Uint8Array<ArrayBuffer>], { type: 'image/png' })),
+      prepNotes: r.notes,
+      touchedUp: false
+    })
   }
 }
 
@@ -227,7 +261,26 @@ export async function setKeepBackground (keep: boolean): Promise<void> {
   if (lastPhoto !== null) await makeCutout(lastPhoto.data, lastPhoto.name)
 }
 
-export function setOptions (p: Partial<Pick<CreateState, 'faces' | 'texture' | 'textured' | 'photoMatch' | 'cleanColors' | 'seed'>>): void { set(p) }
+/** Changes a preparation option and prepares the photo again (this drops touch-ups). */
+export async function setPrep (p: Partial<Pick<CreateState, 'upscale' | 'tidy'>>): Promise<void> {
+  set(p)
+  if (lastPhoto !== null) await makeCutout(lastPhoto.data, lastPhoto.name)
+}
+
+/** Saves the touch-up brush's result as the cut-out the models will see. */
+export async function saveTouchUp (png: Uint8Array): Promise<boolean> {
+  if (engine === null) return false
+  const r = await engine.setCutout(png)
+  if (r.ok) {
+    revoke(get().cutoutUrl)
+    set({ cutoutUrl: URL.createObjectURL(new Blob([png as Uint8Array<ArrayBuffer>], { type: 'image/png' })), touchedUp: true, result: null })
+    return true
+  }
+  set({ error: { code: r.code ?? 'error', text: r.error ?? 'Could not save the touched-up picture.' } })
+  return false
+}
+
+export function setOptions (p: Partial<Pick<CreateState, 'faces' | 'texture' | 'textured' | 'photoMatch' | 'cleanColors' | 'mirrorHidden' | 'seed'>>): void { set(p) }
 
 export function baseName (photoName: string | null): string {
   const b = (photoName ?? 'model').replace(/\.[^.]+$/, '').replace(/[^\w\- ]+/g, '').trim()
@@ -236,8 +289,8 @@ export function baseName (photoName: string | null): string {
 
 export async function generate (): Promise<void> {
   if (engine === null || get().cutoutUrl === null) return
-  const { faces, texture, textured, photoMatch, cleanColors, seed } = get()
-  const r = await runBusy('generate', () => engine.generate({ faces, texture, textured, photoMatch, cleanColors, seed }))
+  const { faces, texture, textured, photoMatch, cleanColors, mirrorHidden, seed } = get()
+  const r = await runBusy('generate', () => engine.generate({ faces, texture, textured, photoMatch, cleanColors, mirrorHidden, seed }))
   if (r !== null) {
     set({ result: { name: baseName(get().photoName), glb: r.glb, stats: r.stats } })
     toast('success', 'Model created', `${r.stats.triangles.toLocaleString()} triangles in ${formatSeconds(r.stats.seconds)}`)
@@ -267,7 +320,7 @@ export function formatSeconds (s: number): string {
 
 /** Text for the progress line. */
 export function progressText (busy: Busy, p: EngineProgress | null): string {
-  const base = p?.message ?? ({ status: 'Checking…', install: 'Installing…', models: 'Downloading the models…', cutout: 'Removing the background…', generate: 'Starting…' } as Record<string, string>)[busy ?? ''] ?? ''
+  const base = p?.message ?? ({ status: 'Checking…', install: 'Installing…', models: 'Downloading the models…', cutout: 'Preparing the picture…', generate: 'Starting…' } as Record<string, string>)[busy ?? ''] ?? ''
   if (p?.downloadedMB !== undefined) {
     const total = p.totalMB !== null && p.totalMB !== undefined ? ` of ${fmtMB(p.totalMB)}` : ''
     return `${base} ${fmtMB(p.downloadedMB)}${total}`

@@ -13,4 +13,9 @@ describe('describePhotoUse (result card line for the photo bake)', () => {
     expect(describePhotoUse({ used: 'no', reason: 'no view of the model looks like the photo' })).toContain('looks like the photo')
     expect(describePhotoUse(undefined)).toBe('painted from generated views only')
   })
+  it('says whether the hidden side was mirrored', () => {
+    expect(describePhotoUse({ used: 'projected', overlap: 0.8, azimuth: 35, agreement: 0.9, mirrored: 0.25, symmetric: 1 }))
+      .toContain("hidden side mirrored from the photo's side")
+    expect(describePhotoUse({ used: 'colours', overlap: 0.65, mirrored: 0, symmetric: 0.3 })).toContain('not mirror-symmetric')
+  })
 })

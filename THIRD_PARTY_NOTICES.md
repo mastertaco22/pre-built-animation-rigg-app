@@ -114,6 +114,7 @@ sources into `%LOCALAPPDATA%\CreatureAutoRigger\engine`. They are not part of th
 | rembg | PyPI | MIT (its U²-Net model: Apache-2.0) |
 | trimesh, xatlas (python bindings; xatlas itself MIT), pygltflib, einops, omegaconf, numpy, opencv-python-headless, onnxruntime, pybind11, tqdm | PyPI | MIT / BSD / Apache-2.0 |
 | pymeshlab | PyPI | GPL-3.0 |
+| Real-ESRGAN weights `RealESRGAN_x4plus_anime_6B.pth` (downloaded on first use of "Sharpen small pictures", checked against its SHA-256) | github.com/xinntao/Real-ESRGAN releases | BSD-3-Clause, Copyright (c) 2021, Xintao Wang. The network (RRDBNet) is re-implemented in `engine/photo_prep.py` after Real-ESRGAN / BasicSR (BSD-3-Clause / Apache-2.0). |
 
 `engine/requirements.lock.txt` lists every package and version.
 

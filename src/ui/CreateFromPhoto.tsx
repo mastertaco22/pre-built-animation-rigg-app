@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import {
   acceptLicense, cancel, choosePhoto, describePhotoUse, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, generate,
-  installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setOptions, useCreate
+  installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setOptions, setPrep, useCreate
 } from '../state/create'
+import { TouchUp } from './TouchUp'
 
 const LICENSE_URL = 'https://github.com/Tencent-Hunyuan/Hunyuan3D-2/blob/main/LICENSE'
 
@@ -116,6 +117,7 @@ function Workbench () {
   const s = useCreate()
   const input = useRef<HTMLInputElement>(null)
   const working = s.busy !== null
+  const [touchUp, setTouchUp] = useState(false)
 
   return (
     <div className="create-work" data-testid="create-work">
@@ -138,7 +140,7 @@ function Workbench () {
               <div className="photo-pair">
                 <figure><img src={s.photoUrl} alt="Photo" /><figcaption>Photo</figcaption></figure>
                 <figure className="checker">
-                  {s.cutoutUrl !== null ? <img src={s.cutoutUrl} alt="Cut-out" data-testid="cutout-img" /> : <div className="ph">{s.busy === 'cutout' ? 'Removing background…' : ''}</div>}
+                  {s.cutoutUrl !== null ? <img src={s.cutoutUrl} alt="Cut-out" data-testid="cutout-img" /> : <div className="ph">{s.busy === 'cutout' ? 'Preparing the picture…' : ''}</div>}
                   <figcaption>What the model sees</figcaption>
                 </figure>
               </div>
@@ -148,10 +150,36 @@ function Workbench () {
           ref={input} type="file" hidden accept=".png,.jpg,.jpeg,.webp,.bmp" data-testid="photo-input"
           onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f !== undefined) void choosePhoto(f) }}
         />
+        {s.cutoutUrl !== null && (
+          <div className="prep" data-testid="prep">
+            {s.prepNotes.length > 0 && (
+              <ul className="prep-notes" data-testid="prep-notes">
+                {s.prepNotes.map((n, i) => <li key={i} className={n.level}>{n.text}</li>)}
+              </ul>
+            )}
+            {s.touchedUp && <p className="hint">Touched up by hand.</p>}
+            <button className="btn" disabled={working || s.sourceUrl === null} onClick={() => setTouchUp(true)} data-testid="touchup-open">
+              Touch up…
+            </button>
+            <p className="hint">
+              Extra legs, a stray flame or anything else that should not be on the model: paint it out with Touch up.
+              The app does not judge anatomy or perspective by itself.
+            </p>
+          </div>
+        )}
+        <label className="check">
+          <input type="checkbox" checked={s.upscale} disabled={working} onChange={e => { void setPrep({ upscale: e.target.checked }) }} data-testid="prep-upscale" />
+          Sharpen small pictures (4× bigger with Real-ESRGAN)
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={s.tidy} disabled={working} onChange={e => { void setPrep({ tidy: e.target.checked }) }} data-testid="prep-tidy" />
+          Remove stray objects
+        </label>
         <label className="check">
           <input type="checkbox" checked={s.keepBackground} disabled={working} onChange={e => { void setKeepBackground(e.target.checked) }} />
           My picture already has a transparent background
         </label>
+        {touchUp && <TouchUp onClose={() => setTouchUp(false)} />}
       </div>
 
       <div className="create-card">
@@ -169,6 +197,10 @@ function Workbench () {
         <label className="check" title="Bakes your photo itself into the texture and matches the painted colours to it. Turn off to get Hunyuan3D's own texture.">
           <input type="checkbox" checked={s.photoMatch} disabled={working || !s.textured} onChange={e => setOptions({ photoMatch: e.target.checked })} data-testid="photo-match" />
           Match texture to photo
+        </label>
+        <label className="check" title="The side the photo does not show gets the colours of the matching spot on the side it does (creatures are left-right symmetric). Legs in different poses keep their own.">
+          <input type="checkbox" checked={s.mirrorHidden} disabled={working || !s.textured || !s.photoMatch} onChange={e => setOptions({ mirrorHidden: e.target.checked })} data-testid="mirror-hidden" />
+          Mirror the photo's side onto the hidden side
         </label>
         <label className="check" title="Evens out blotches and the photo's shading into clean colour regions, keeps edges sharp, and makes colours a little more vivid.">
           <input type="checkbox" checked={s.cleanColors} disabled={working || !s.textured} onChange={e => setOptions({ cleanColors: e.target.checked })} data-testid="clean-colors" />

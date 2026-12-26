@@ -85,7 +85,24 @@ Models made in centimeters (common for FBX) are converted to meters.
 The **Create from photo** tab turns one picture into a textured, low-poly 3D model, which you can then
 rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your own graphics card:
 
-1. the background is removed from the photo (rembg);
+1. the picture is prepared (`engine/photo_prep.py`); "What the model sees" shows the result:
+   - the background is removed (rembg). On a plain background (a render or drawing on white), parts
+     rembg drops but that are clearly colourful, such as flames and glows, are added back by colour;
+     rembg's cut stays the base, so a white crest touching a white background is not cut away, and
+     grey ground shadows are not added;
+   - **Remove stray objects** (option): pieces not attached to the subject (part of another picture
+     at the edge, specks) are removed; separate parts at least 8 % of the subject's size stay;
+   - **Sharpen small pictures** (option): if the subject is under 512 px, it is made 4 times bigger
+     with **Real-ESRGAN** (x4plus anime 6B; 18 MB, downloaded once). The models see a 512 px picture,
+     so a 150 px screenshot otherwise reaches them as a blur. It sharpens edges and flat colours; it
+     cannot invent detail that is not in the picture;
+   - checks, shown as notes: subject cut off at the picture's edge, blurry picture;
+   - **Touch up…** opens a brush on the prepared picture: *Erase* paints out what should not be on
+     the model (an extra leg, a second flame, a piece of another picture), *Restore* paints the
+     original back, with undo. The models (shape and the photo bake) use the touched-up picture.
+     The app does **not** judge anatomy or perspective by itself (an extra leg, a body seen from two
+     angles at once): that needs a large image-understanding and image-editing model, which does not
+     fit next to Hunyuan3D on an 8 GB card and would guess; the brush is the honest tool for it.
 2. **Hunyuan3D-DiT-v2-mini-Turbo** builds the shape (with FlashVDM for fast surface extraction);
 3. loose bits are removed and the mesh is reduced to the triangle count you chose (*Low poly* = 3,400,
    about what Meshy's low-poly models have);
@@ -108,7 +125,17 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    at all (a photo placed on the wrong side would repaint the whole model). The result card says what
    happened, and `engine.log` records the camera, overlap and colour error. The option "Match texture
    to photo" turns all of this off.
-6. **Clean colours** (option, on by default): the finished texture is flattened with an
+6. **Mirror the photo's side onto the hidden side** (option, on by default, needs Match texture to
+   photo): the side the photo does not show is painted only from Hunyuan3D's generated views, which
+   often invent blotches and stray marks there (a red patch where the eye should be). Creatures are
+   left-right symmetric, so the app finds the model's mirror plane (the vertical plane the surface is
+   most symmetric about; a model less than 60 % symmetric within 1 % of its size is left alone) and
+   paints each hidden texel with the colour of its mirror image on the side the photo sees, where that
+   mirror image lies on the surface and faces the same way. Parts that differ between the sides (a
+   leg in another pose) keep their own colours; the back, belly and other parts with no mirror image
+   on the photo's side are unchanged. Marks that are in the photo itself, such as a light reflection,
+   are mirrored too.
+7. **Clean colours** (option, on by default): the finished texture is flattened with an
    edge-preserving filter (OpenCV mean shift and bilateral), so blotches from blending views and the
    photo's shading become clean colour regions while edges, eyes and highlights stay sharp; then
    colours are made 25 % more saturated. This is the flatter "game-art" look; turn it off for the raw

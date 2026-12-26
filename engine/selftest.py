@@ -225,6 +225,41 @@ def test_photo_bake() -> None:
           f"photo camera search, front or back: found azimuth {azim:g} (photo taken at 35; outline from 145 "
           f"overlaps {twin:.2f} too), colours alike on {like:.0%}")
 
+    # Mirroring the hidden side: a symmetric creature (body, head, tail; y is up in a GLB) painted
+    # green on the photo's side and magenta on the other gets green on both; a lopsided one is left.
+    body = trimesh.creation.box(extents=[1.2, 0.7, 0.5])
+    head = trimesh.creation.icosphere(subdivisions=3, radius=0.3)
+    head.apply_translation([0.6, 0.45, 0.0])
+    tail = trimesh.creation.box(extents=[0.6, 0.15, 0.15])
+    tail.apply_translation([-0.85, 0.1, 0.0])
+    render = MeshRender(default_resolution=256, texture_size=256, device=dev)
+    render.load_mesh(mesh_uv_wrap(trimesh.util.concatenate([body, head, tail])))
+    pos = photo_bake._texel_features(render, render.vtx_pos)
+    covered = photo_bake._texel_features(render, torch.ones_like(render.vtx_pos[:, :1]))[..., 0] > 0.5
+    # The renderer's y is the creature's left-right axis; the camera at azimuth 0 sees one flank.
+    _, cos_a, _ = render.back_project(np.ones((256, 256, 1), np.float32), 0, 0)
+    seen_a = (cos_a[..., 0] > 0.6) & covered
+    side = pos[..., 1] * (1 if float(pos[..., 1][seen_a].mean()) > 0 else -1)  # > 0: the photo's side
+    green, magenta = torch.tensor([0.2, 0.7, 0.3], device=pos.device), torch.tensor([0.8, 0.2, 0.7], device=pos.device)
+    tex = torch.where((side > 0)[..., None], green, magenta)
+    mask = covered[..., None].clone()
+    sil = photo_bake.silhouette(render, 0, 180, 256)
+    hidden_before = float((photo_bake.render_texture(render, tex, 0, 180, 256)[sil][:, 1] > 0.5).mean())
+    out, _, info = photo_bake.mirror_hidden_side(render, tex, mask, 0, 0)
+    view = photo_bake.render_texture(render, out, 0, 180, 256)
+    green_share = float((view[sil][:, 1] > 0.5).mean())
+    check(info.get("symmetric", 0) > 0.9 and green_share > 0.85,
+          f"hidden side mirrored: green on {green_share:.0%} of the hidden side (was {hidden_before:.0%}), "
+          f"model {info.get('symmetric', 0):.0%} symmetric")
+    # A lopsided rock (the hull of random points) has no mirror plane.
+    rock = trimesh.convex.convex_hull(np.random.default_rng(3).normal(size=(14, 3)) * [1.0, 0.6, 0.8])
+    rock = rock.subdivide().subdivide()
+    render = MeshRender(default_resolution=256, texture_size=256, device=dev)
+    render.load_mesh(mesh_uv_wrap(rock))
+    tex = torch.full((256, 256, 3), 0.5, device=pos.device)
+    out, _, info = photo_bake.mirror_hidden_side(render, tex, torch.ones(256, 256, 1, dtype=torch.bool, device=pos.device), 0, 0)
+    check(info.get("mirrored") == 0.0, f"a lopsided model is not mirrored (symmetric on {info.get('symmetric', 0):.0%})")
+
     # Whole bake on a sphere: generated views in a drifted colour, a photo in the true colour.
     render = MeshRender(default_resolution=256, texture_size=256, device=dev)
     render.load_mesh(mesh_uv_wrap(trimesh.creation.icosphere(subdivisions=4)))
@@ -256,6 +291,74 @@ def test_photo_bake() -> None:
           f"a photo that does not match is not used: {info.get('reason', info.get('used'))}")
 
 
+def test_photo_prep() -> None:
+    """Photo preparation (photo_prep.py) without downloads: tidy-up, plain-background key, checks,
+    and the upscaler's network."""
+    import numpy as np
+    import torch
+    import photo_prep as pp
+
+    # Stray objects: a small blob away from the subject goes, a separate part of fair size stays.
+    a = np.zeros((200, 200), np.uint8)
+    a[40:160, 40:140] = 255          # subject
+    a[60:100, 160:190] = 255         # separate part, 10 % of the subject: kept (a tail flame)
+    a[5:12, 5:12] = 255              # speck: removed
+    out, removed = pp.keep_subject(a)
+    check(removed == 1 and out[8, 8] == 0 and out[80, 175] == 255 and out[100, 90] == 255,
+          f"stray objects removed, subject and its separate parts kept ({removed} removed)")
+
+    # Plain background: a soft orange "flame" fading into white is kept (rembg drops such parts),
+    # a white patch enclosed by the subject's outline is kept, the white around it is not.
+    rgb = np.full((240, 240, 3), 252, np.uint8)
+    rgb[60:200, 50:170] = (40, 30, 30)            # outline
+    rgb[66:194, 56:164] = (200, 50, 40)           # body
+    rgb[110:150, 90:130] = (252, 252, 252)        # white belly patch inside the outline
+    for i in range(40):                           # flame: orange fading to white over 40 px
+        t = i / 40
+        rgb[20:60, 180 + i // 2:182 + i // 2] = (np.array([250, 150, 40]) * (1 - t) + 252 * t).astype(np.uint8)
+    colour = pp.plain_background(rgb)
+    check(colour is not None and colour[0] > 95, "a plain background is recognised")
+    k = pp.key_out(rgb, colour)
+    check(k[5, 5] < 10 and k[130, 110] > 240 and k[100, 100] > 240 and k[40, 181] > 200,
+          f"plain background keyed out; enclosed white and the soft flame kept ({k[40, 181]})")
+    # rembg's cut stays the base: a white crest touching the white background (which the key alone
+    # would cut) stays, the flame rembg dropped is added, a grey ground shadow is not.
+    rgb[200:215, 40:200] = (170, 170, 172)        # shadow under the body
+    rem = np.zeros(rgb.shape[:2], np.uint8)
+    rem[60:200, 50:170] = 255
+    rem[30:60, 60:100] = 255                      # rembg's white crest, same white as the background
+    rgb[30:60, 60:100] = (250, 250, 251)
+    out = pp.add_keyed_parts(rgb, rem, pp.plain_background(rgb))
+    check(out[45, 80] == 255 and out[40, 181] > 200 and out[207, 120] < 30 and out[5, 5] < 10,
+          f"plain background: rembg's white crest kept, dropped flame added ({out[40, 181]}), shadow not ({out[207, 120]})")
+    noisy = np.random.default_rng(1).integers(0, 255, (100, 100, 3), dtype=np.uint8)
+    check(pp.plain_background(noisy) is None, "a busy background is left to rembg")
+
+    # Checks.
+    edge = np.zeros((200, 200), np.uint8)
+    edge[50:150, 0:100] = 255
+    notes = pp.edge_notes(edge, False)
+    check(len(notes) == 1 and "left" in notes[0]["text"], "a subject cut off at the edge is reported")
+    check(pp.edge_notes(a, False) == [], "a subject inside the picture is not reported")
+    img = np.zeros((256, 256, 3), np.uint8)
+    img[::8] = 255
+    img[:, ::8] = 255
+    sharp_alpha = np.full((256, 256), 255, np.uint8)
+    import cv2
+
+    check(pp.blur_note(img, sharp_alpha) == [], "a sharp picture is not called blurry")
+    check(len(pp.blur_note(cv2.GaussianBlur(img, (0, 0), 6), sharp_alpha)) == 1, "a blurry picture is reported")
+
+    # Upscaler network: the parameter names and count of the released Real-ESRGAN weights, x4 out.
+    net = pp._rrdb_net()
+    names = list(net.state_dict().keys())
+    check(len(names) == 192 and names[0] == "conv_first.weight" and names[-1] == "conv_last.bias",
+          f"Real-ESRGAN network matches the released weights' layout ({len(names)} tensors)")
+    with torch.no_grad():
+        y = net(torch.zeros(1, 3, 12, 16))
+    check(tuple(y.shape) == (1, 3, 48, 64), "upscaler makes pictures 4 times bigger")
+
+
 def make_test_photo(path: str) -> None:
     from PIL import Image, ImageDraw
 
@@ -278,6 +381,19 @@ def test_cutout(tmp: str) -> None:
     a = np.array(Image.open(out))[:, :, 3]
     ok = a[0, 0] < 10 and a[a.shape[0] // 2, a.shape[1] // 2] > 200
     check(ok, f"background removal (rembg): subject kept, background transparent ({res['coverage']:.2f} of the photo)")
+    # A small picture with a stray object: upscaled (downloads Real-ESRGAN, 18 MB, once), tidied.
+    small = os.path.join(tmp, "small.png")
+    img = Image.open(photo).resize((128, 128), Image.LANCZOS)
+    px = img.load()
+    for y in range(4, 10):
+        for x in range(4, 10):
+            px[x, y] = (30, 30, 200)
+    img.save(small)
+    res = Engine().cutout(small, out, source_out=os.path.join(tmp, "source.png"))
+    texts = " ".join(n["text"] for n in res["notes"])
+    w = Image.open(out).size[0]
+    check("4 times bigger" in texts and w > 300 and "stray" in texts and os.path.exists(os.path.join(tmp, "source.png")),
+          f"small picture upscaled to {w} px and stray object removed: {texts[:120]}")
 
 
 def test_server() -> None:
@@ -341,6 +457,7 @@ def main() -> int:
         guarded(test_mesh_tools)
         guarded(test_low_memory_parts)
         guarded(test_photo_bake)
+        guarded(test_photo_prep)
         if "--offline" not in args:
             guarded(test_cutout, tmp)
         guarded(test_server)

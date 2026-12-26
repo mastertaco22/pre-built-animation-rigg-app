@@ -351,6 +351,7 @@ def photo_paint_class():
         bake_info: Dict[str, Any] = {}
         use_photo = True  # False: Tencent's bake (the "Match texture to photo" option off)
         clean_colors = True  # photo_bake.clean_texture (the "Clean colours" option)
+        mirror_hidden = True  # photo_bake.mirror_hidden_side (the "Mirror the photo's side" option)
 
         @torch.no_grad()
         def __call__(self, mesh, image):
@@ -371,6 +372,13 @@ def photo_paint_class():
             texture, mask, self.bake_info = photo_bake.bake(
                 self.render, views, elevs, azims, weights, cfg.bake_exp, rgba,
                 log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+            if self.mirror_hidden and self.bake_info.get("used") in ("projected", "colours"):
+                t0 = time.time()
+                texture, mask, mirror_info = photo_bake.mirror_hidden_side(
+                    self.render, texture, mask, self.bake_info["elevation"], self.bake_info["azimuth"],
+                    log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+                self.bake_info.update(mirror_info)
+                print(f"[texture] mirroring took {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
             filled = np.asarray(self.render.uv_inpaint(texture, mask_np))
             if self.clean_colors:
@@ -470,33 +478,112 @@ class Engine:
                 "deviceReason": reason, "modelsPresent": models_present()}
 
     # ----------------------------------------------------------- cut-out
-    def cutout(self, image_path: str, out_path: str, keep_background: bool = False) -> Dict[str, Any]:
+    def cutout(self, image_path: str, out_path: str, keep_background: bool = False, upscale: bool = True,
+               tidy: bool = True, source_out: Optional[str] = None) -> Dict[str, Any]:
+        """Prepares the photo (photo_prep.py): background removal, stray objects removed, small
+        photos made 4x bigger, checks. Writes the cut-out (RGBA) and, with `source_out`, the same
+        picture without the cut (RGB), for the touch-up brush's restore."""
         import numpy as np
         from PIL import Image
 
-        image = Image.open(image_path)
-        image = image.convert("RGBA")
-        if keep_background:
-            if image.getextrema()[3][0] == 255:
-                raise EngineError("no-alpha", "This picture has no transparent background. Turn background removal back on.")
-        else:
-            if self.rembg is None:
-                from hy3dgen.rembg import BackgroundRemover
+        import photo_prep
 
-                self.rembg = BackgroundRemover()
-            image = self.rembg(image.convert("RGB"))
-        alpha = np.array(image)[:, :, 3]
-        coverage = float((alpha > 127).mean())
-        if coverage < 0.002:
+        notes: List[Dict[str, str]] = []
+        image = Image.open(image_path).convert("RGBA")
+        if keep_background and image.getextrema()[3][0] == 255:
+            raise EngineError("no-alpha", "This picture has no transparent background. Turn background removal back on.")
+        if keep_background:
+            rgba = np.array(image)
+            rgb = rgba[..., :3].copy()
+        else:
+            # Transparent pixels (a PNG with some transparency) count as white background.
+            arr = np.array(image).astype(np.float32)
+            a = arr[..., 3:4] / 255.0
+            rgb = (arr[..., :3] * a + 255.0 * (1 - a)).astype(np.uint8)
+            rgba = self._remove_background(rgb)
+        alpha = rgba[..., 3]
+        if float((alpha > 127).mean()) < 0.002:
+            raise EngineError("empty", "No subject was found in the picture after removing the background.")
+        stray = np.zeros(alpha.shape, bool)
+        if tidy:
+            before = alpha
+            alpha, removed = photo_prep.keep_subject(alpha)
+            stray = (before > 127) & (alpha < 8)
+            if removed:
+                notes.append({"level": "info", "text": f"Removed {removed} stray object{'s' if removed > 1 else ''} "
+                                                       "not attached to the subject (pieces of other pictures or "
+                                                       "background)."})
+        notes += photo_prep.edge_notes(alpha, keep_background)
+        x0, y0, x1, y1 = photo_prep.subject_box(alpha)
+        size = max(x1 - x0, y1 - y0)
+        if size < photo_prep.UPSCALE_BELOW and upscale:
+            m = int(size * 0.1) + 4
+            cx0, cy0, cx1, cy1 = max(0, x0 - m), max(0, y0 - m), min(rgb.shape[1], x1 + m), min(rgb.shape[0], y1 + m)
+            try:
+                import torch
+
+                weights = photo_prep.ensure_upscaler(models_dir(), log=lambda t: print(f"[prep] {t}", file=sys.stderr, flush=True))
+                big = photo_prep.upscale4(rgb[cy0:cy1, cx0:cx1], weights, "cuda" if torch.cuda.is_available() else "cpu")
+                small_alpha = alpha[cy0:cy1, cx0:cx1]
+                if keep_background:
+                    big_alpha = np.array(Image.fromarray(small_alpha).resize(big.shape[1::-1], Image.BICUBIC))
+                else:
+                    big_alpha = self._remove_background(big)[..., 3]
+                    # Stray objects removed above stay removed.
+                    gone = np.array(Image.fromarray(stray[cy0:cy1, cx0:cx1].astype(np.uint8) * 255)
+                                    .resize(big.shape[1::-1], Image.BILINEAR)) > 0
+                    big_alpha[gone] = 0
+                if tidy:
+                    big_alpha, _ = photo_prep.keep_subject(big_alpha)
+                rgb, alpha = big, big_alpha
+                notes.append({"level": "info", "text": f"The subject was small ({size} px), so it was made 4 times bigger "
+                                                       "(Real-ESRGAN) before the models see it."})
+            except Exception as e:  # noqa: BLE001 - upscaling is an improvement, never a reason to stop
+                print(f"[prep] upscaling skipped: {e}", file=sys.stderr, flush=True)
+                notes.append({"level": "warn", "text": f"The subject is small ({size} px) and could not be made bigger "
+                                                       f"({e}); details will be soft."})
+        elif size < photo_prep.UPSCALE_BELOW:
+            notes.append({"level": "warn", "text": f"The subject is small ({size} px); details will be soft. Turn on "
+                                                   "\"Sharpen small pictures\" or use a larger picture."})
+        notes += photo_prep.blur_note(rgb, alpha)
+        box = photo_prep.subject_box(alpha)
+        if box is None:
             raise EngineError("empty", "No subject was found in the picture after removing the background.")
         # Crop to the subject with a margin (the pipelines recenter it again themselves).
-        ys, xs = np.nonzero(alpha > 10)
-        x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+        x0, y0, x1, y1 = box
         side = int(max(x1 - x0, y1 - y0) * 1.15)
-        canvas = Image.new("RGBA", (side, side), (255, 255, 255, 0))
-        canvas.paste(image.crop((x0, y0, x1, y1)), ((side - (x1 - x0)) // 2, (side - (y1 - y0)) // 2))
-        canvas.save(out_path)
-        return {"path": out_path, "width": side, "height": side, "coverage": coverage}
+        ox, oy = (side - (x1 - x0)) // 2, (side - (y1 - y0)) // 2
+        cut = np.zeros((side, side, 4), np.uint8)
+        cut[oy:oy + y1 - y0, ox:ox + x1 - x0, :3] = rgb[y0:y1, x0:x1]
+        cut[oy:oy + y1 - y0, ox:ox + x1 - x0, 3] = alpha[y0:y1, x0:x1]
+        Image.fromarray(cut).save(out_path)
+        if source_out:
+            # The same square, unmasked and with the picture around the subject, for "restore".
+            src = np.full((side, side, 3), 255, np.uint8)
+            sx0, sy0 = x0 - ox, y0 - oy
+            ax0, ay0, ax1, ay1 = max(sx0, 0), max(sy0, 0), min(sx0 + side, rgb.shape[1]), min(sy0 + side, rgb.shape[0])
+            src[ay0 - sy0:ay1 - sy0, ax0 - sx0:ax1 - sx0] = rgb[ay0:ay1, ax0:ax1]
+            Image.fromarray(src).save(source_out)
+        coverage = float((alpha > 127).mean())
+        return {"path": out_path, "width": side, "height": side, "coverage": coverage, "notes": notes}
+
+    def _remove_background(self, rgb):
+        """RGBA from rembg. On a plain background (photo_prep.plain_background), colourful parts that
+        rembg drops (flames, glows) are added back by colour (photo_prep.add_keyed_parts)."""
+        import numpy as np
+        from PIL import Image
+
+        import photo_prep
+
+        if self.rembg is None:
+            from hy3dgen.rembg import BackgroundRemover
+
+            self.rembg = BackgroundRemover()
+        rgba = np.array(self.rembg(Image.fromarray(rgb)).convert("RGBA"))
+        colour = photo_prep.plain_background(rgb)
+        if colour is not None:
+            rgba[..., 3] = photo_prep.add_keyed_parts(rgb, rgba[..., 3], colour)
+        return rgba
 
     # ------------------------------------------------------------ models
     def _load_shape(self, progress: Progress):
@@ -589,7 +676,7 @@ class Engine:
     # ---------------------------------------------------------- generate
     def generate(self, cutout_path: str, out_path: str, faces: int, texture: int, textured: bool,
                  seed: int, octree: int, progress: Progress, photo_match: bool = True,
-                 clean_colors: bool = True) -> Dict[str, Any]:
+                 clean_colors: bool = True, mirror_hidden: bool = True) -> Dict[str, Any]:
         import torch
         from PIL import Image
         from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover
@@ -631,6 +718,7 @@ class Engine:
                 paint = self._load_paint(texture, progress)
                 paint.use_photo = photo_match
                 paint.clean_colors = clean_colors
+                paint.mirror_hidden = mirror_hidden
                 progress("texture", {"message": "Painting the texture (this is the slow part)…"})
                 t = time.time()
                 mesh = paint(mesh, image=image)
