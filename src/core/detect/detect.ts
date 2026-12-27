@@ -41,8 +41,10 @@ interface Counts {
   coarse: number[]
   /** Columns crossing the center line, fine grid. */
   central: number[]
-  /** Leg columns of the slice the leg count was taken from. */
+  /** Leg columns of the slice the leg count was taken from (whole feet when it has claws). */
   legBlobs: Blob2D[]
+  /** Legs when single claws were being counted as legs (see clawedLegs), else null. */
+  clawed: 2 | 4 | null
 }
 
 const SLICES = [0.04, 0.08, 0.12, 0.16, 0.2, 0.25, 0.3]
@@ -52,8 +54,9 @@ export function countColumns (s: SurfaceSample): Counts {
   const w = s.max[0] - s.min[0]
   const l = s.max[2] - s.min[2]
   const cx = (s.min[0] + s.max[0]) / 2
-  const out: Counts = { fine: [], coarse: [], central: [], legBlobs: [] }
+  const out: Counts = { fine: [], coarse: [], central: [], legBlobs: [], clawed: null }
   const perFine: Blob2D[][] = []
+  const perCoarse: Blob2D[][] = []
   for (const cellF of [0.012, 0.022]) {
     for (const f of SLICES) {
       const y = s.min[1] + h * f
@@ -66,12 +69,14 @@ export function countColumns (s: SurfaceSample): Counts {
       // height are details such as curled-up shoe tips, claws or a dangling strap.
       const biggest = side.reduce((a, b) => Math.max(a, b.size), 0)
       const lateral = side.filter(b => b.size >= biggest * 0.3)
-      if (cellF === 0.012) { out.fine.push(lateral.length); out.central.push(real.length - side.length); perFine.push(lateral) } else out.coarse.push(lateral.length)
+      if (cellF === 0.012) { out.fine.push(lateral.length); out.central.push(real.length - side.length); perFine.push(lateral) } else { out.coarse.push(lateral.length); perCoarse.push(lateral) }
     }
   }
   const legs = modeCount(out.fine.slice(1, 6))
   const at = out.fine.slice(1, 6).indexOf(legs)
   out.legBlobs = at >= 0 ? perFine[at + 1] : []
+  out.clawed = clawedLegs(out)
+  if (out.clawed === 4 && legs !== 4) out.legBlobs = perCoarse[1]
   return out
 }
 
@@ -90,6 +95,17 @@ function spread (xs: number[]): number {
   return Math.sqrt(xs.reduce((a, b) => a + (b - m) * (b - m), 0) / xs.length)
 }
 
+/**
+ * Legs of a creature with big claws or toes. On a detailed model every claw is a separate piece
+ * where it touches the ground, which looks like five or more legs. Seen coarsely the claws of a
+ * foot are one piece: when the lowest slices all agree on two or four, those are the legs.
+ * Null when they do not (a real insect or spider has six or more there as well).
+ */
+function clawedLegs (c: Counts): 2 | 4 | null {
+  const [a, b, d] = c.coarse
+  return a === b && b === d && (a === 2 || a === 4) ? a : null
+}
+
 interface Classified { bodyType: BodyTypeId, legs: number, confidence: 'high' | 'medium', reasons: string[] }
 
 function classify (s: SurfaceSample, count: LegCount | null): Classified {
@@ -102,7 +118,10 @@ function classify (s: SurfaceSample, count: LegCount | null): Classified {
   // Six or more separate ground contacts: an insect or spider (their legs slope outward, so
   // the slices count them better).
   const columns = modeCount(c.fine.slice(1, 6))
-  const legs = count !== null && count.contacts < 6 && count.legs >= 2 ? Math.min(count.legs, 8) : columns
+  const counted = count !== null && count.contacts < 6 && count.legs >= 2 ? Math.min(count.legs, 8) : columns
+  const clawed = c.clawed !== null && (counted >= 5 || Math.max(...c.fine) >= 7 ||
+    (c.clawed === 2 && counted > 2 && c.fine.slice(0, 3).every(x => x === 2)))
+  const legs = clawed ? c.clawed! : counted
   const steady = c.fine.slice(1, 6).filter(x => x === legs).length >= 3
   const maxLegs = Math.max(...c.fine)
   const coarseMax = Math.max(...c.coarse)
@@ -123,7 +142,7 @@ function classify (s: SurfaceSample, count: LegCount | null): Classified {
     reasons.push('no legs', 'streamlined body longer than it is tall')
     return { bodyType: 'fish', legs: 0, confidence: 'medium', reasons }
   }
-  if (maxLegs >= 7 && (count === null || count.contacts >= 6 || count.legs < 2)) {
+  if (!clawed && maxLegs >= 7 && (count === null || count.contacts >= 6 || count.legs < 2)) {
     reasons.push(`${maxLegs} legs`)
     return { bodyType: 'spider', legs: 8, confidence: conf(maxLegs === 8), reasons }
   }
@@ -170,6 +189,9 @@ function sideways (s: SurfaceSample, body: BodyTypeId, legBlobs: Blob2D[], feet:
   const fb = mirrorError(s, 2)
   if (fb < lr * 0.8) return true
   if (lr < fb * 0.8) return false
+  // Not clear from the mirror image alone, but the body's length says the same: turned sideways.
+  // (The feet of a squat animal such as a tortoise stand about as wide as they are long.)
+  if (fb < lr && w > l * 1.15) return true
   if ((body === 'quadruped' || body === 'dragon') && legBlobs.length >= 4) {
     // Four legs: front and rear pairs are further apart than left and right.
     return spread(legBlobs.map(b => b.cx)) > spread(legBlobs.map(b => b.cz)) * 1.15
