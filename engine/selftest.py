@@ -428,6 +428,46 @@ def test_photo_bake() -> None:
           f"a photo that does not match is not used: {info.get('reason', info.get('used'))}")
 
 
+def test_photo_detail() -> None:
+    """The photo's drawing continued over the back (photo_detail.py), on a ball."""
+    import numpy as np
+    import torch
+    import trimesh
+
+    import photo_bake
+    import photo_detail
+    from hunyuan_engine import add_source_to_path
+
+    add_source_to_path()
+    from hy3dgen.texgen.differentiable_renderer.mesh_render import MeshRender
+    from hy3dgen.texgen.utils.uv_warp_utils import mesh_uv_wrap
+
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    render = MeshRender(default_resolution=1024, texture_size=1024, device=dev)
+    render.load_mesh(mesh_uv_wrap(trimesh.creation.icosphere(subdivisions=4, radius=1.0)))
+    ys, xs = np.mgrid[0:1024, 0:1024]
+    lines = np.where((xs % 32 < 6) | (ys % 32 < 6), 0.25, 0.6)  # drawn all over in the photo
+    for drawn in (True, False):
+        photo = np.repeat((lines if drawn else np.full(lines.shape, 0.6))[..., None], 3, -1).astype(np.float32)
+        front, cos, _ = photo_bake.back_project(render, photo, 0, 0)
+        share = (cos > 0.5).float()
+        texture = front * share + 0.55 * (1 - share)
+        before = (texture.cpu().numpy() * 255).astype(np.uint8)
+        after = photo_detail.add_detail(render, before, share[..., 0].cpu().numpy(), 0, 0, 0.0)
+
+        def spread(tex, azim):
+            im = photo_bake.render_texture(render, torch.tensor(tex, device=dev).float(), 0, azim, 512)
+            return float(im[160:352, 160:352].std())
+
+        same = int(np.abs(after.astype(int) - before.astype(int))[share[..., 0].cpu().numpy() > 0.5].max())
+        if drawn:
+            check(spread(after, 180) > 0.35 * spread(before, 0) and same == 0,
+                  f"photo detail: drawing on the back {spread(before, 180):.1f} -> {spread(after, 180):.1f} "
+                  f"(front {spread(before, 0):.1f}), the photo's part unchanged")
+        else:
+            check(spread(after, 180) < 2, f"photo detail: a plain creature stays plain ({spread(after, 180):.1f})")
+
+
 def test_photo_prep() -> None:
     """Photo preparation (photo_prep.py) without downloads: tidy-up, plain-background key, checks,
     and the upscaler's network."""
@@ -594,6 +634,7 @@ def main() -> int:
         guarded(test_mesh_tools)
         guarded(test_low_memory_parts)
         guarded(test_photo_bake)
+        guarded(test_photo_detail)
         guarded(test_photo_prep)
         if "--offline" not in args:
             guarded(test_cutout, tmp)

@@ -393,6 +393,7 @@ export function describePose (r: CreateResult): string {
   if (r.keepPose) return 'as in the photo'
   const { sides, pose: { tpose, straightened, before, after, reason, shapeKept } } = r.posed
   if (sides !== 'made') return `symmetrical${tpose ? ', T-pose' : ''}: its ${sides} side is cloned onto the ${sides === 'left' ? 'right' : 'left'}`
+  if (r.posed.pose.broken === true) return 'as made: no clean cut through the middle was found, so nothing was cloned'
   if (shapeKept && !straightened) return 'already symmetrical, kept as made'
   const pct = (x: number): string => `${Math.round(x * 100)} %`
   const how = tpose ? 'T-pose' : straightened ? 'limbs evened out' : 'left and right evened out'

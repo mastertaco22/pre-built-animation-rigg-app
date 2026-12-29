@@ -9,7 +9,8 @@ re-implements the models. The steps are the ones of Hunyuan3D-2's gradio_app.py:
   3. clean-up + low poly: floaters, degenerate faces, quadric reduction to the target face count
   4. texture: Hunyuan3D-Paint-v2-0-Turbo     - Hunyuan3DPaintPipeline (UV unwrap, delight, 6 views), then
      photo_bake.bake: the six views plus the photo itself, colour-matched (see photo_bake.py), then
-     the hidden side mirrored, colours cleaned and the texture's seams levelled
+     the hidden side mirrored, colours cleaned, the photo's fine drawing continued where the photo
+     does not reach (photo_detail.py) and the texture's seams levelled
 
 Low graphics memory (the target is an 8 GB laptop GPU): the shape model is moved back to
 system memory before texturing, and the texture models use diffusers' model CPU offload,
@@ -423,6 +424,7 @@ def photo_paint_class():
     from PIL import Image
 
     import photo_bake
+    import photo_detail
 
     class PhotoPaint(Hunyuan3DPaintPipeline):
         bake_info: Dict[str, Any] = {}
@@ -476,6 +478,14 @@ def photo_paint_class():
                 t0 = time.time()
                 filled = photo_bake.clean_texture(filled, None if share is None else share[..., 0].cpu().numpy())
                 print(f"[texture] colours cleaned in {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
+            if share is not None and self.bake_info.get("used") == "projected":
+                # The parts the photo does not show get its fine drawing too (photo_detail.py).
+                t0 = time.time()
+                filled = photo_detail.add_detail(
+                    self.render, filled, share[..., 0].cpu().numpy(), self.bake_info["elevation"],
+                    self.bake_info["azimuth"], self.bake_info.get("perspective", 0.0),
+                    log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+                print(f"[texture] detail added in {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             # Last: both sides of every seam of the texture get the same colour (no lines on the model).
             t0 = time.time()
             filled = photo_bake.level_seams(self.render, np.ascontiguousarray(filled[..., :3]).astype(np.uint8),

@@ -910,6 +910,7 @@ FLAT_LEVELS = 3  # image pyramid levels: wider blotches are flattened too
 # With the photo painted on, its own drawing (scales, fur, facets) is kept this much, and colours are
 # only lifted a little: they already are the photo's.
 FLAT_KEEP_PHOTO = 0.95
+FLAT_KEEP_BESIDE = 0.4  # ... and next to it, the generated views' own drawing: flat parts look unfinished beside the photo
 FLAT_SATURATION_PHOTO = 1.08
 
 
@@ -928,8 +929,9 @@ def clean_texture(texture: np.ndarray, photo_share: Optional[np.ndarray] = None)
     flat = cv2.bilateralFilter(flat, 7, 25, 5)
     keep = np.full(tex.shape[:2], FLAT_KEEP, np.float32)
     if photo_share is not None:
+        keep[:] = FLAT_KEEP_BESIDE
         share = cv2.GaussianBlur(np.clip(photo_share, 0, 1).astype(np.float32), (0, 0), max(1.0, radius / 2))
-        keep += (FLAT_KEEP_PHOTO - FLAT_KEEP) * np.clip(share * 1.5 - 0.25, 0, 1)
+        keep += (FLAT_KEEP_PHOTO - FLAT_KEEP_BESIDE) * np.clip(share * 1.5 - 0.25, 0, 1)
     mix = flat.astype(np.float32) * (1 - keep[..., None]) + tex.astype(np.float32) * keep[..., None]
     hsv = cv2.cvtColor(np.clip(mix, 0, 255).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
     hsv[..., 1] = np.clip(hsv[..., 1] * (FLAT_SATURATION if photo_share is None else FLAT_SATURATION_PHOTO), 0, 255)

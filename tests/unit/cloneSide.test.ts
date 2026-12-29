@@ -6,6 +6,7 @@ import { IDENTITY_TRANSFORM } from '../../src/core/types'
 import { bakeTransform, centeringOffset } from '../../src/core/import/prepareModel'
 import { importModelFromSources } from '../../src/core/import/ModelImporter'
 import { cloneSide, sidesSeen } from '../../src/core/pose/cloneSide'
+import { judgeSide } from '../../src/core/pose/checkClone'
 import { centerTail } from '../../src/core/pose/centerTail'
 import { untwist } from '../../src/core/pose/untwist'
 import { weldMeshes } from '../../src/core/util/weld'
@@ -116,14 +117,14 @@ describe('getting ready for the cut', () => {
       p.setXYZ(i, p.getX(b), p.getY(b), p.getZ(b))
     }
     const model = [new Mesh(g, new MeshStandardMaterial())]
-    const r = centerTail(model)
+    const r = centerTail(model, m => judgeSide(m, 'left'))
     expect(r.moved).toBe(true)
     const behind = points(r.meshes).filter(q => q[2] < -1)
     expect(Math.max(...behind.map(q => Math.abs(q[0])))).toBeLessThan(0.25)
     expect(Math.min(...behind.map(q => q[2]))).toBeLessThan(-1.5) // still as long
     // The body itself stays where it was.
     expect(Math.max(...points(r.meshes).filter(q => q[2] > 0).map(q => q[0]))).toBeCloseTo(0.4)
-    expect(centerTail([new Mesh(body, new MeshStandardMaterial())]).moved).toBe(false)
+    expect(centerTail([new Mesh(body, new MeshStandardMaterial())], m => judgeSide(m, 'left')).moved).toBe(false)
   })
 
   it('turns a head that looks aside straight ahead, and leaves a straight one alone', async () => {

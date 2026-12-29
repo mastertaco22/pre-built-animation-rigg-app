@@ -175,18 +175,25 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    happened, and `engine.log` records the camera, overlap and colour error. The option "Match texture
    to photo" turns all of this off.
 6. **Both sides the same (clone the best side)** (option, on by default): in a three-quarter photo the far
-   eye is squeezed or cut off, and Hunyuan3D guesses it. Creatures are left-right symmetric, so once the pose
-   has been straightened the app turns a head that looks aside to the front, swings a tail that curls to one
-   side into the middle, cuts the model down its middle and replaces the side the photo shows worst by the
-   mirror image of the other: shape, eyes and markings (`src/core/pose/cloneSide.ts`). Both sides use the
-   same place in the texture, so painting an eye in the editor changes both. On the result card you can
-   clone the other side instead, or keep both as made (for a creature that holds something in one hand, or
-   whose sides should differ). Before that, the engine gives the parts the photo does not show the colours of
-   their mirror image, where the model is symmetric (`engine/photo_bake.py`).
+   eye is squeezed or cut off, and Hunyuan3D guesses it. Creatures are left-right symmetric, so the app
+   turns the model to face forward, turns a head that looks aside to the front, swings a tail that curls to
+   one side into the middle, cuts the model down its middle and replaces the side the photo shows worst by
+   the mirror image of the other: shape, eyes and markings (`src/core/pose/cloneSide.ts`). The creature
+   keeps its natural stance (its limbs are not bent first, which could tear them). Nothing here knows
+   particular creatures: several facings and cuts are tried, and each clone is compared with the uncut model
+   (`src/core/pose/checkClone.ts`). A part that got lost, doubled or left hanging in the air counts against
+   it, and the cleanest is used. If even that one is too damaged, the model stays as it was made, and
+   "Pose" says so. Both sides use the same place in the texture, so painting an eye in the editor changes
+   both. On the result card you can clone the other side instead, or keep both as made (for a creature that
+   holds something in one hand, or whose sides should differ). Before that, the engine gives the parts the
+   photo does not show the colours of their mirror image, where the model is symmetric
+   (`engine/photo_bake.py`).
 7. **Clean colours** (option, on by default): the parts painted by Hunyuan3D are flattened with an
    edge-preserving filter (OpenCV mean shift and bilateral), so blotches from blending views become
    clean colour regions while edges, eyes and highlights stay sharp. Parts painted from your photo keep
-   its drawing (scales, fur, facets). Without the photo, colours are also made 25 % more saturated.
+   its drawing (scales, fur, facets). Where the photo does not reach (the back), its fine drawing is
+   continued: pieces of it with the same colours are laid over the plain parts (image quilting,
+   `engine/photo_detail.py`). Without the photo, colours are also made 25 % more saturated.
    Turn it off for the raw bake. Before that, the six 512-pixel generated views are enlarged with the
    same upscaler as small photos (Real-ESRGAN) instead of being stretched.
 
@@ -200,8 +207,11 @@ lit; a plain background helps the cut-out. If the result has a defect, try anoth
   colour jump across a seam went from 10.7 to 4.6).
 * The front of the texture comes from your photo, including any lighting and shadows in it (a photo
   with flat, even light gives the cleanest texture). The back and underside are invented by the paint
-  model and can be blurrier or different from what you expect; they are colour-matched to the photo
-  but not copied from it.
+  model and can be blurrier or different from what you expect; they are colour-matched to the photo, and
+  its scales, lines and facets are continued over them, but nothing knows what is really there: a large
+  feature (an armour plate, a crystal) that the photo does not show will not appear.
+* Cloning is checked by surface only, for any creature. A very lopsided one (one huge arm, a rider, a
+  wing on one side) loses that difference, or comes out uncloned; "Keep both as made" keeps it.
 * Thin parts (fingers, straps, antennae) can merge or break.
 * Hunyuan3D 2.0 is a step behind the newest commercial generators (and behind Hunyuan3D 2.1/3.0,
   which need 16–24 GB or more of graphics memory, or run only in Tencent's cloud). Expect results close to,

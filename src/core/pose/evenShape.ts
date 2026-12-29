@@ -217,9 +217,11 @@ export function evenShape (meshes: Mesh[], apply = true): EvenResult {
   const { size } = sizeOf(start)
 
   // Turns the model so its middle is the plane x = 0, and straightens a sideways lean when `upright`.
+  let planeOfStart: Plane | null = null
   const center = (from: Float32Array, upright: boolean, near = false): { pos: Float32Array, yaw: number, lean: number } => {
     const { min, max } = sizeOf(from)
-    const plane = findPlane(surface(from.slice(), tri), size, min, max, near)
+    const plane = from === start && planeOfStart !== null ? planeOfStart : findPlane(surface(from.slice(), tri), size, min, max, near)
+    if (from === start) planeOfStart = plane
     const c = Math.cos(plane.yaw); const sn = Math.sin(plane.yaw)
     // Not leaned upright: centred at half height.
     const mid = plane.off + (upright ? 0 : plane.lean * (max[1] - min[1]) / 2)

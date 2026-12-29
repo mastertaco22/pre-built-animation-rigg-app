@@ -13,7 +13,9 @@ const SLICES = 12
 const YAWS = [-40, -35, -30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40].map(d => d * Math.PI / 180)
 /** Offsets of the plane from the middle (share of the size). */
 const OFFSETS = Array.from({ length: 19 }, (_, i) => (i - 9) * 0.015)
-const PROBES = 1000
+const PROBES = 4000
+/** At most this many points are looked at in a slice. */
+const IN_SLICE = 100
 /** A mirrored point farther off the surface than this counts as this far (share of the size): one-sided parts must not pull. */
 const FAR = 0.04
 /** How much neighbouring slices are held together, and all of them to the middle. */
@@ -36,11 +38,17 @@ export function untwist (meshes: Mesh[], upright: boolean): Untwisted {
   const points = samples(meshes, PROBES)
   const inSlice: Vector3[][] = Array.from({ length: SLICES }, () => [])
   for (const p of points) inSlice[Math.min(SLICES - 1, Math.floor((p.getComponent(axis) - from) / length * SLICES))].push(p)
+  // Thin ends (a nose, the tip of a tail) have little surface, but a cut beside their middle doubles them:
+  // slices count by the root of their surface.
+  const count = inSlice.map(l => Math.sqrt(l.length)); const all = count.reduce((a, b) => a + b, 0) || 1
 
   // The error of every slice for every plane.
   const nO = OFFSETS.length; const states = YAWS.length * nO
   const q = new Vector3(); const hit = { point: new Vector3(), distance: 0, faceIndex: 0 }
-  const cost = inSlice.map((list, s) => {
+  const cost = inSlice.map((whole, s) => {
+    const every = Math.max(1, whole.length / IN_SLICE)
+    const list = Array.from({ length: Math.min(whole.length, IN_SLICE) }, (_, i) => whole[Math.floor(i * every)])
+    const weight = count[s] / all
     const mid = upright ? zc : from + (s + 0.5) / SLICES * length
     const out = new Float64Array(states)
     for (let y = 0; y < YAWS.length; y++) {
@@ -53,7 +61,7 @@ export function untwist (meshes: Mesh[], upright: boolean): Untwisted {
           q.set(p.x - 2 * d * c, p.y, p.z + 2 * d * n)
           e += surface.bvh.closestPointToPoint(q, hit, 0, FAR * size) === null ? FAR : hit.distance / size
         }
-        out[y * nO + o] = e / points.length + CENTER * list.length / points.length * ((YAWS[y] / 0.26) ** 2 + (OFFSETS[o] / 0.05) ** 2)
+        out[y * nO + o] = (list.length > 0 ? e / list.length * weight : 0) + CENTER * weight * ((YAWS[y] / 0.26) ** 2 + (OFFSETS[o] / 0.05) ** 2)
       }
     }
     return out
