@@ -43,8 +43,9 @@ export function Header () {
       <nav className="mode-tabs">
         <button className={mode === 'rig' ? 'on' : ''} onClick={() => setMode('rig')} data-testid="mode-rig">Rig models</button>
         <button className={mode === 'create' ? 'on' : ''} onClick={() => setMode('create')} data-testid="mode-create">Create from photo</button>
+        <button className={mode === 'view' ? 'on' : ''} onClick={() => setMode('view')} data-testid="mode-view">View models</button>
       </nav>
-      <div className="header-actions" style={mode === 'create' ? { visibility: 'hidden' } : undefined}>
+      <div className="header-actions" style={mode !== 'rig' ? { visibility: 'hidden' } : undefined}>
         <label className="check" title="Detect and rig every model as soon as it is opened">
           <input type="checkbox" checked={autoRig} onChange={e => useApp.setState({ autoRig: e.target.checked })} />
           Rig automatically

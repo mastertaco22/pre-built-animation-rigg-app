@@ -5,8 +5,10 @@ import { Viewport } from './ui/Viewport'
 import { SidePanel } from './ui/SidePanel'
 import { Toasts } from './ui/Toasts'
 import { CreateFromPhoto } from './ui/CreateFromPhoto'
+import { ModelViewer } from './ui/ModelViewer'
 import { frameView, hasUnsaved, importFiles } from './state/app'
 import { useCreate } from './state/create'
+import { viewFiles } from './state/view'
 
 export function App () {
   const mode = useCreate(s => s.mode)
@@ -16,13 +18,15 @@ export function App () {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || useCreate.getState().mode !== 'rig') return
       if (e.key.toLowerCase() === 'f') frameView('persp')
     }
-    // Dropping files anywhere in the window imports them.
+    // Dropping files anywhere in the window opens them (in the viewer, only to look at them).
     const onDragOver = (e: DragEvent): void => { e.preventDefault() }
     const onDrop = (e: DragEvent): void => {
       e.preventDefault()
-      if (useCreate.getState().mode !== 'rig') return
+      const mode = useCreate.getState().mode
       const files = Array.from(e.dataTransfer?.files ?? [])
-      if (files.length > 0) void importFiles(files)
+      if (files.length === 0 || mode === 'create') return
+      if (mode === 'view') viewFiles(files)
+      else void importFiles(files)
     }
     const onBeforeUnload = (e: BeforeUnloadEvent): void => { if (hasUnsaved()) e.preventDefault() }
     window.addEventListener('keydown', onKey)
@@ -40,13 +44,14 @@ export function App () {
   return (
     <div className="app">
       <Header />
-      {/* The rigger stays mounted (its 3D view keeps its state) and is hidden while creating. */}
+      {/* The rigger stays mounted (its 3D view keeps its state) and is hidden on the other tabs. */}
       <div className="workspace" style={mode === 'rig' ? undefined : { display: 'none' }}>
         <CharacterList />
         <Viewport />
         <SidePanel />
       </div>
       {mode === 'create' && <CreateFromPhoto />}
+      {mode === 'view' && <ModelViewer />}
       <Toasts />
     </div>
   )

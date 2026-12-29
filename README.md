@@ -96,6 +96,14 @@ Models made in centimeters (common for FBX) are converted to meters.
 | Fish | spine, tail, fins | shark |
 | Blob | a few body bones | slime |
 
+## View models
+
+The **View models** tab opens files just to look at them: GLB, glTF, FBX or OBJ, by button or by dragging
+them onto the window. Drag turns the model, the wheel zooms, the right button moves it. The toolbar has fixed
+views, a slow spin, a plain grey view without textures, the wireframe, and the skeleton if the file has one;
+the corner lists triangles, vertices, textures, bones and size. Files are only shown, never changed;
+**Rig this model** sends the open one to the rigger. Animations in a file are counted but not played.
+
 ## Create from photo
 
 The **Create from photo** tab turns one picture into a textured, low-poly 3D model, which you can then

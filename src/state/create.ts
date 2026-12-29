@@ -116,8 +116,11 @@ export interface CreateResult {
   stats: GenerateStats
 }
 
+/** The app's tabs. */
+export type AppMode = 'rig' | 'create' | 'view'
+
 interface CreateState {
-  mode: 'rig' | 'create'
+  mode: AppMode
   status: EngineStatus | null
   busy: Busy
   progress: EngineProgress | null
@@ -191,7 +194,7 @@ export function acceptLicense (): void {
   set({ licenseAccepted: true })
 }
 
-export function setMode (mode: 'rig' | 'create'): void {
+export function setMode (mode: AppMode): void {
   set({ mode })
   if (mode === 'create' && engine !== null && get().status === null) void refreshStatus()
 }

@@ -2,7 +2,7 @@ import {
   ACESFilmicToneMapping, AmbientLight, BufferAttribute, AnimationMixer, Box3, Color, DirectionalLight, Float32BufferAttribute,
   GridHelper, Group, HemisphereLight, LoopOnce, LoopRepeat, Mesh, MeshBasicMaterial, MeshStandardMaterial,
   PCFSoftShadowMap, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene, ShadowMaterial, PlaneGeometry, SRGBColorSpace,
-  Vector2, Vector3, WebGLRenderer, type AnimationAction, type AnimationClip, type Material, type SkinnedMesh
+  Vector2, Vector3, WebGLRenderer, type AnimationAction, type AnimationClip, type Bone, type Material, type Object3D, type SkinnedMesh
 } from 'three'
 import { ArrowHelper } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -48,6 +48,8 @@ export class Studio {
   private readonly grid: GridHelper
   private readonly shadowPlane: Mesh
   private readonly keyLight: DirectionalLight
+  /** Shines from the camera; only on in the viewer. */
+  private readonly viewLight = new DirectionalLight(0xffffff, 0)
   private size = 1
   private dirty = true
   private raf = 0
@@ -64,6 +66,8 @@ export class Studio {
   /** The model's own vertex-color attribute, kept while the weight view borrows "color". */
   private readonly originalColors = new Map<Mesh, BufferAttribute | undefined>()
   private xray = false
+  private plain = false
+  private plainMaterial: MeshStandardMaterial | null = null
   private wireframe = false
   private resizeObserver: ResizeObserver
   private readonly forwardArrow = new ArrowHelper(new Vector3(0, 0, 1), new Vector3(0, 0.001, 0), 1, 0x8b5cf6)
@@ -98,6 +102,8 @@ export class Studio {
     const rim = new DirectionalLight(0x9f7aea, 0.8)
     rim.position.set(-4, 3, -5)
     this.scene.add(rim)
+    this.camera.add(this.viewLight)
+    this.scene.add(this.camera)
 
     this.grid = new GridHelper(10, 20, 0x6d5dfc, 0x2b2840)
     ;(this.grid.material as Material).transparent = true
@@ -139,6 +145,49 @@ export class Studio {
     this.mode = 'static'
     this.applyMaterialModes()
     this.dirty = true
+  }
+
+  /** Shows a model exactly as it is in its file (the viewer), standing in the middle of the grid. */
+  showObject (root: Object3D): void {
+    const holder = new Group()
+    holder.add(root)
+    holder.updateMatrixWorld(true)
+    const box = new Box3().setFromObject(holder)
+    const center = box.getCenter(new Vector3())
+    if (!box.isEmpty()) holder.position.set(-center.x, -box.min.y, -center.z)
+    holder.updateMatrixWorld(true)
+    const meshes: Mesh[] = []
+    const bones: Bone[] = []
+    root.traverse(o => {
+      if ((o as Mesh).isMesh) { o.castShadow = true; o.receiveShadow = false; meshes.push(o as Mesh) }
+      if ((o as Bone).isBone) bones.push(o as Bone)
+    })
+    const size = box.getSize(new Vector3())
+    this.setSceneSize(Math.max(size.x, size.y, size.z), new Vector3(0, size.y / 2, 0))
+    this.showStatic([], null)
+    // Light from the viewer's side and no shadows on the model itself, so that no part is too dark to check.
+    this.viewLight.intensity = 1.1
+    // The meshes stay inside the file's own nodes (adding them to the scene directly would take them out).
+    this.staticMeshes = meshes
+    this.displayGroup.add(holder)
+    this.bones.showSkeleton(bones)
+    this.setPlain(this.plain)
+  }
+
+  setBonesVisible (on: boolean): void { this.bones.group.visible = on; this.dirty = true }
+
+  /** Turns the model slowly around. */
+  setSpin (on: boolean): void { this.controls.autoRotate = on; this.dirty = true }
+
+  /** Shows a static model in plain grey, without its textures: easier to judge the shape. */
+  setPlain (on: boolean): void {
+    this.plain = on
+    this.restoreMaterials()
+    if (on) {
+      this.plainMaterial ??= new MeshStandardMaterial({ color: 0xc9c5d6, roughness: 0.75 })
+      for (const m of this.staticMeshes) { this.originalMaterials.set(m, m.material); m.material = this.plainMaterial }
+    }
+    this.applyMaterialModes()
   }
 
   showCreature (creature: SkinnedCreature, collision: CollisionMesh | null): void {
@@ -186,17 +235,18 @@ export class Studio {
     this.dirty = true
   }
 
-  /** Frames the camera on the visible model. view: 'persp' | 'front' | 'side' | 'top'. */
-  frame (view: 'persp' | 'front' | 'side' | 'top' = 'persp'): void {
+  /** Frames the camera on the visible model. */
+  frame (view: 'persp' | 'front' | 'back' | 'side' | 'top' = 'persp', margin = 1.05): void {
     const box = new Box3().setFromObject(this.displayGroup)
     if (box.isEmpty()) return
     const center = box.getCenter(new Vector3())
     const size = box.getSize(new Vector3())
     const radius = Math.max(size.length() * 0.5, 1e-3)
-    const dist = radius / Math.sin((this.camera.fov * Math.PI / 180) / 2) * 1.05
+    const dist = radius / Math.sin((this.camera.fov * Math.PI / 180) / 2) * margin / Math.min(1, this.camera.aspect)
     const dirs: Record<string, Vector3> = {
       persp: new Vector3(0.75, 0.45, 0.9),
       front: new Vector3(0, 0.05, 1),
+      back: new Vector3(0, 0.05, -1),
       side: new Vector3(1, 0.05, 0),
       top: new Vector3(0, 1, 0.001)
     }
@@ -605,7 +655,10 @@ export class Studio {
     this.markers.dispose()
     this.labels.dispose()
     this.bones.dispose()
+    this.plainMaterial?.dispose()
     this.renderer.dispose()
+    // Views are opened and closed often: give the graphics memory back at once.
+    this.renderer.forceContextLoss()
     this.renderer.domElement.remove()
   }
 }

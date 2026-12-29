@@ -261,3 +261,15 @@ h2, h3 { margin: 0; }
 .touchup-foot { display: flex; justify-content: flex-end; gap: 8px; }
 .touchup-overlay { pointer-events: none; }
 .touchup-cursor.fill { border-color: #5ac8ff; }
+
+/* model viewer (View models tab, and the preview on the Create tab's result card) */
+.model-canvas { position: absolute; inset: 0; }
+.model-canvas .viewport-canvas { cursor: grab; }
+.model-canvas .viewport-canvas:active { cursor: grabbing; }
+.model-canvas.compact { position: relative; inset: auto; width: 100%; aspect-ratio: 1; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--bg); }
+.model-canvas.compact .view-toolbar { top: auto; bottom: 8px; }
+.model-canvas.compact .tbtn { padding: 4px 7px; font-size: 12px; }
+.model-canvas.compact .sep { margin: 0 2px; }
+.model-canvas.off { display: grid; place-items: center; padding: 20px; text-align: center; color: var(--text-faint); aspect-ratio: 2; }
+.facts { position: absolute; left: 12px; bottom: 12px; max-width: 340px; padding: 10px 12px; background: rgba(24, 21, 31, 0.88); border: 1px solid var(--border); border-radius: 10px; pointer-events: none; }
+.facts .wide { grid-column: 1 / -1; font-size: 12px; }

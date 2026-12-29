@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, generate,
-  installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setOptions, setPrep, useCreate
+  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, finishedModel, generate,
+  installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setMode, setOptions, setPrep, useCreate
 } from '../state/create'
+import { viewFiles } from '../state/view'
+import { ModelCanvas } from './ModelCanvas'
 import { TouchUp } from './TouchUp'
 
 const LICENSE_URL = 'https://github.com/Tencent-Hunyuan/Hunyuan3D-2/blob/main/LICENSE'
@@ -238,11 +240,31 @@ function Workbench () {
   )
 }
 
+const keys = new WeakMap<Uint8Array, number>()
+let nextKey = 1
+/** A number for each model's data, so that the preview loads again only for another model. */
+function modelKey (glb: Uint8Array): number {
+  let k = keys.get(glb)
+  if (k === undefined) { k = nextKey++; keys.set(glb, k) }
+  return k
+}
+
 function Result (): ReactElement {
   const r = useCreate(s => s.result)!
+  const generating = useCreate(s => s.busy === 'generate')
   const t = r.stats.times
+  const { glb } = finishedModel(r)
+  const view = (): void => {
+    viewFiles([new File([glb as Uint8Array<ArrayBuffer>], `${r.name}.glb`, { type: 'model/gltf-binary' })])
+    setMode('view')
+  }
   return (
     <div className="result" data-testid="create-result">
+      {/* The 3D view is closed while the next model is made: the graphics card needs its memory for that. */}
+      {generating
+        ? <div className="model-canvas compact off">The preview comes back when the next model is ready.</div>
+        : <ModelCanvas compact modelKey={modelKey(glb)} load={async () => [{ name: `${r.name}.glb`, data: glb.slice().buffer }]} />}
+      <p className="hint">Drag to turn, scroll to zoom. <button className="link" onClick={view} data-testid="view-result">Open in the viewer</button></p>
       <dl className="stats">
         <dt>Triangles</dt><dd>{r.stats.triangles.toLocaleString()} <em>(from {r.stats.highTriangles.toLocaleString()})</em></dd>
         <dt>Vertices</dt><dd>{r.stats.vertices.toLocaleString()}</dd>

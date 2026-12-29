@@ -98,6 +98,36 @@ export function pickMainFile (names: string[]): { name: string, format: ImportFo
  * an .obj's .mtl and textures) are resolved by file name.
  */
 export async function importModelFromSources (sources: ImportSource[]): Promise<ImportedModel> {
+  const read = await readModel(sources)
+  try {
+    const prepared = prepareModel(read.root)
+    prepared.warnings.unshift(...read.warnings)
+    return { ...prepared, name: read.name, format: read.format, sources, originalClips: read.clips }
+  } catch (err) {
+    throw readError(err, sources)
+  }
+}
+
+export interface ReadModel {
+  /** The scene as it is in the file: nodes, skeleton, materials. */
+  root: Object3D
+  clips: AnimationClip[]
+  name: string
+  format: ImportFormat
+  warnings: string[]
+}
+
+function readError (err: unknown, sources: ImportSource[]): ImportError {
+  if (err instanceof ImportError) return err
+  const msg = err instanceof Error ? err.message : String(err)
+  return new ImportError(`Could not read "${pickMainFile(sources.map(s => s.name)).name}". The file may be broken or use unsupported features.`, msg)
+}
+
+/**
+ * Reads a model file without changing it. `onTextures` is called when separate texture files have
+ * finished loading (FBX and OBJ load them after the model).
+ */
+export async function readModel (sources: ImportSource[], onTextures?: () => void): Promise<ReadModel> {
   if (sources.length === 0) throw new ImportError('No file was provided.')
   const main = pickMainFile(sources.map(s => s.name))
   const mainSource = sources.find(s => s.name === main.name)!
@@ -119,7 +149,7 @@ export async function importModelFromSources (sources: ImportSource[]): Promise<
     }
   }
   const missing: string[] = []
-  const manager = new LoadingManager()
+  const manager = new LoadingManager(onTextures)
   manager.setURLModifier((url: string) => {
     if (url.startsWith('data:') || url.startsWith('blob:')) return url
     const mapped = urlMap.get(baseName(url))
@@ -174,22 +204,12 @@ export async function importModelFromSources (sources: ImportSource[]): Promise<
         break
       }
     }
-    const prepared = prepareModel(root)
     if (missing.length > 0) {
       warnings.push(`Missing companion files (textures may be absent): ${[...new Set(missing)].join(', ')}. Tip: drop the model together with its texture files, or use GLB.`)
     }
-    prepared.warnings.unshift(...warnings)
-    return {
-      ...prepared,
-      name: stripExtension(main.name),
-      format: main.format,
-      sources,
-      originalClips: clips
-    }
+    return { root, clips, name: stripExtension(main.name), format: main.format, warnings }
   } catch (err) {
-    if (err instanceof ImportError) throw err
-    const msg = err instanceof Error ? err.message : String(err)
-    throw new ImportError(`Could not read "${main.name}". The file may be broken or use unsupported features.`, msg)
+    throw readError(err, sources)
   } finally {
     // Textures have been decoded by now; keep URLs alive briefly for async image decoding.
     setTimeout(() => created.forEach(u => URL.revokeObjectURL(u)), 30000)

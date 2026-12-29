@@ -3,7 +3,8 @@
 // open the human sample -> it is detected and rigged automatically -> test pose ->
 // weights view -> download GLB (validated with the Khronos glTF validator) -> download
 // FBX with Mixamo names (checked byte-level, texture embedded) -> open two more models
-// at once -> turn one around -> adjust joints -> download all as ZIP -> glTF ZIP.
+// at once -> turn one around -> adjust joints -> download all as ZIP -> glTF ZIP -> model viewer ->
+// Create from photo with a stand-in engine, its 3D preview, saving and rigging.
 //
 // Needs Playwright with Chromium:  npm i -D playwright && npx playwright install chromium
 // Run:  npm run test:e2e        (starts its own Vite dev server on port 5199)
@@ -50,6 +51,17 @@ async function downloadBytes (page, click) {
   const path = join(outDir, dl.suggestedFilename())
   await dl.saveAs(path)
   return { name: dl.suggestedFilename(), data: new Uint8Array(readFileSync(path)) }
+}
+
+// Runs in the page: the share of the model view covered by something brighter than its background and grid.
+const drawnShare = () => {
+  const src = document.querySelector('[data-testid=model-canvas] canvas')
+  const c = document.createElement('canvas'); c.width = 200; c.height = 200
+  const g = c.getContext('2d'); g.drawImage(src, 0, 0, 200, 200)
+  const d = g.getImageData(0, 0, 200, 200).data
+  let n = 0
+  for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 270) n++
+  return n / 40000
 }
 
 const rigged = (page, n) => page.waitForFunction(k => document.querySelectorAll('[data-testid=char-item][data-status=rigged]').length >= k, n, { timeout: 120000 })
@@ -161,6 +173,36 @@ try {
   await page.click('[data-testid=mode-rig]')
   check(await page.locator('[data-testid=char-item]').count() === 4, 'switching back keeps the four characters')
 
+  // 11b. View models: files are shown as they are, with their skeleton, and nothing goes to the rigger.
+  const modelShown = async (pg) => {
+    await pg.waitForSelector('[data-testid=model-canvas][data-state=ready]', { timeout: 30000 })
+    await pg.waitForTimeout(300)
+    return await pg.evaluate(drawnShare)
+  }
+  await page.click('[data-testid=mode-view]')
+  await page.setInputFiles('[data-testid=view-input]', [join(root, 'public/samples/fox.glb'), join(outDir, fbx.name)])
+  let share = await modelShown(page)
+  check(share > 0.02, `the viewer draws the model (${(share * 100).toFixed(1)}% of the view)`)
+  await page.locator('[data-testid=view-item]').nth(1).click()
+  // Mixamo names have no root bone: 21 of the 22 bones. The texture's size is known once it has loaded.
+  await page.waitForFunction(() => /1 \(\d+ × \d+\).*21 bones/.test(document.querySelector('[data-testid=view-facts]')?.textContent ?? ''))
+  share = await modelShown(page)
+  const noBones = await page.locator('[data-testid=model-canvas] canvas').screenshot()
+  await page.click('[data-testid=mv-skeleton]')
+  await page.waitForTimeout(300)
+  const withBones = await page.locator('[data-testid=model-canvas] canvas').screenshot()
+  check(share > 0.02 && !noBones.equals(withBones), `the viewer opens a rigged FBX and draws its skeleton (${(share * 100).toFixed(1)}%)`)
+  await page.screenshot({ path: join(outDir, '11b-viewer.png') })
+  await page.setInputFiles('[data-testid=view-input]', { name: 'broken.glb', mimeType: 'model/gltf-binary', buffer: Buffer.from('this is not a model at all, sorry') })
+  await page.waitForSelector('[data-testid=mv-error]')
+  check((await page.textContent('[data-testid=mv-error]'))?.includes('not a valid GLB'), 'the viewer says when a file is broken')
+  check(await page.evaluate(drawnShare) < 0.005, 'and shows no model for it')
+  await page.locator('[data-testid=view-item]').first().click()
+  share = await modelShown(page)
+  check(share > 0.02, 'the viewer shows the first model again after a broken one')
+  await page.click('[data-testid=mode-rig]')
+  check(await page.locator('[data-testid=char-item]').count() === 4, 'viewed models are not added to the rigger')
+
   // 12. Create from photo with a stand-in engine that returns a lopsided textured model (the human leaning
   // aside with one leg forward): what is saved and rigged is symmetric.
   const cp = await browser.newPage({ viewport: { width: 1280, height: 820 } })
@@ -205,6 +247,8 @@ try {
   await cp.waitForSelector('[data-testid=create-result]', { timeout: 60000 })
   const poseLine = await cp.textContent('[data-testid=create-pose]')
   check(/^symmetrical/.test(poseLine ?? ''), `created model is put in a symmetrical pose (${poseLine})`)
+  const previewShare = await modelShown(cp)
+  check(previewShare > 0.02, `the result card shows the model in 3D (${(previewShare * 100).toFixed(1)}% of the preview)`)
   await cp.screenshot({ path: join(outDir, '12-created.png') })
   await cp.click('[data-testid=save-result]')
   await cp.waitForFunction(() => window.saved.length === 1)

@@ -71,6 +71,21 @@ export class BoneLayer {
     this.draw(rig.bones.filter(b => b.role !== 'root').map(b => ({ head: new Vector3(...b.head), tail: new Vector3(...b.tail), color: colorFor(b.side, b.role) })))
   }
 
+  /** A skeleton from a file, as it stands: each bone is drawn to its children, an end bone as a short stub. */
+  showSkeleton (bones: Bone[]): void {
+    this.live = null
+    const at = (b: Bone): Vector3 => new Vector3().setFromMatrixPosition(b.matrixWorld)
+    const color = colorFor('C', 'body')
+    this.draw(bones.flatMap(b => {
+      const head = at(b)
+      const next = b.children.filter((c): c is Bone => (c as Bone).isBone).map(c => at(c)).filter(p => p.distanceTo(head) > this.size * 1e-4)
+      if (next.length > 0) return next.map(tail => ({ head, tail, color }))
+      const dir = (b.parent as Bone | null)?.isBone === true ? head.clone().sub(at(b.parent as Bone)) : new Vector3(0, 1, 0)
+      if (dir.length() < this.size * 1e-4) dir.set(0, 1, 0)
+      return [{ head, tail: head.clone().addScaledVector(dir.normalize(), this.size * 0.03), color }]
+    }))
+  }
+
   /** Follow live (animated) bones. */
   follow (bones: Bone[] | null, rig: RigData | null): void {
     this.live = bones !== null && rig !== null ? { bones, rig } : null
