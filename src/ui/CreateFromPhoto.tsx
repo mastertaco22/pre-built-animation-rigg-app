@@ -202,9 +202,9 @@ function Workbench () {
           <input type="checkbox" checked={s.photoMatch} disabled={working || !s.textured} onChange={e => setOptions({ photoMatch: e.target.checked })} data-testid="photo-match" />
           Match texture to photo
         </label>
-        <label className="check" title="The side the photo does not show gets the colours of the matching spot on the side it does (creatures are left-right symmetric). Legs in different poses keep their own.">
+        <label className="check" title="Eyes and markings are made the same on both sides, copied from the side your photo shows best (creatures are left-right symmetric). Legs in different poses keep their own. Turn off if your creature's two sides should differ.">
           <input type="checkbox" checked={s.mirrorHidden} disabled={working || !s.textured || !s.photoMatch} onChange={e => setOptions({ mirrorHidden: e.target.checked })} data-testid="mirror-hidden" />
-          Mirror the photo's side onto the hidden side
+          Match both sides (eyes, markings)
         </label>
         <label className="check" title="Evens out blotches and the photo's shading into clean colour regions, keeps edges sharp, and makes colours a little more vivid.">
           <input type="checkbox" checked={s.cleanColors} disabled={working || !s.textured} onChange={e => setOptions({ cleanColors: e.target.checked })} data-testid="clean-colors" />

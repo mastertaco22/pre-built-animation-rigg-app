@@ -173,66 +173,29 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    at all (a photo placed on the wrong side would repaint the whole model). The result card says what
    happened, and `engine.log` records the camera, overlap and colour error. The option "Match texture
    to photo" turns all of this off.
-6. **Mirror the photo's side onto the hidden side** (option, on by default, needs Match texture to
-   photo): the side the photo does not show is painted only from Hunyuan3D's generated views, which
-   often invent blotches and stray marks there (a red patch where the eye should be). Creatures are
+6. **Match both sides (eyes, markings)** (option, on by default, needs Match texture to photo): in a
+   three-quarter photo the far eye is squeezed or cut off, and Hunyuan3D guesses it. Creatures are
    left-right symmetric, so the app finds the model's mirror plane (the vertical plane the surface is
-   most symmetric about; a model less than 60 % symmetric within 1 % of its size is left alone) and
-   paints each texel the photo can't see with the colour of its mirror image on the side the photo sees, where that
-   mirror image lies on the surface and faces the same way. Parts that differ between the sides (a
-   leg in another pose) keep their own colours; the back, belly and other parts with no mirror image
-   on the photo's side are unchanged. Marks that are in the photo itself, such as a light reflection,
-   are mirrored too.
-7. **Clean colours** (option, on by default): the finished texture is flattened with an
-   edge-preserving filter (OpenCV mean shift and bilateral), so blotches from blending views and the
-   photo's shading become clean colour regions while edges, eyes and highlights stay sharp; then
-   colours are made 25 % more saturated. This is the flatter "game-art" look; turn it off for the raw
-   bake.
-
-8. **A symmetrical pose.** The model is generated in the pose of the photo. When it is finished (the texture
-   included), the app puts it in a symmetrical pose, and that is the model you save or rig: first the limbs
-   are straightened as described under *Pose* above (T-pose for a humanoid with free arms), then the whole
-   shape is evened out so that left and right match, which also works on bodies without a usable skeleton
-   (a mushroom, arms grown into the body). The texture moves with the surface. Things on one side only (a feather,
-   something in one hand) stay on their side. A model that already stands symmetrically keeps its shape, and
-   an evened-out shape is only used if no parts merged (two legs into one). The result card shows how much of the surface mirrors onto itself
-   before and after; **Keep the photo's pose instead** gives you the model exactly as generated.
-
-**What you need:** Windows 10/11, an NVIDIA graphics card with at least 6 GB of memory and driver 560 or
-newer, 16 GB of system memory or more, about 25 GB of disk space, and internet for the one-time setup. On cards with less than 14 GB
-(e.g. an 8 GB RTX 4060 laptop) the app uses a low-memory mode: the texture models wait in system memory
-and move to the GPU one at a time, so texturing takes a few minutes instead of under one. Those models then sit in system memory, so with 16 GB
-close big programs (browsers, games) while texturing. To fit in 16 GB the engine loads the models
-itself instead of with Tencent's loaders (same weights; the shape model needs well under 1 GB of RAM to
-load instead of about 8 GB), frees the shape model before texturing, and loads the two texture models one
-at a time, each only for its step. The big part of the six-view texture model (3.4 GB) is loaded
-straight onto the graphics card, so texturing needs only about 1 GB of free system memory. Before each big step it checks free memory and stops with advice
-rather than letting Windows run out (which can freeze the PC). Memory use at each step is written to
-`engine.log`. A
-1024 texture or turning off *Paint texture* uses less memory still.
-
-**Setup** (inside the app, once):
-
-1. accept the license notice (below);
-2. **Install**: downloads uv (Astral's Python manager), Python 3.11, PyTorch 2.7.1 with CUDA 12.6, the
-   locked Python packages (`engine/requirements.lock.txt`) and Hunyuan3D-2's code at a pinned commit, and
-   installs the CUDA rasterizer that GitHub Actions compiled for this app (about 6 GB);
-3. **Download the models** from Hugging Face (about 17.5 GB). Only the files the pipelines read are
-   fetched. (The paint model's UNet is loaded memory-mapped and converted to half precision while
-   loading, so it needs about half the memory of Tencent's loader; the weights are the same.)
-
-Everything goes to `%LOCALAPPDATA%\CreatureAutoRigger\engine` (Python, packages, models and
-`engine.log`). Nothing is installed system-wide and nothing else on the PC is changed; *Open folder*
-shows it, and deleting the folder removes it all. After setup it works offline. Photos and models never
-leave your PC.
+   most symmetric about) and gives the half the photo sees at a slant the mirror image of the half it
+   sees best, whole halves up to the middle, so an eye is always replaced as a whole. Parts whose shape
+   differs between the sides (a leg in another pose, a tail to one side) keep their own colours. A
+   model less than 45 % symmetric, or a photo taken straight from the front, is left alone. Marks in
+   the photo itself, such as a light reflection, are mirrored too. Turn it off if the creature's two
+   sides should differ (an eye patch, one odd ear).
+7. **Clean colours** (option, on by default): the parts painted by Hunyuan3D are flattened with an
+   edge-preserving filter (OpenCV mean shift and bilateral), so blotches from blending views become
+   clean colour regions while edges, eyes and highlights stay sharp. Parts painted from your photo keep
+   its drawing (scales, fur, facets). Without the photo, colours are also made 25 % more saturated.
+   Turn it off for the raw bake. Before that, the six 512-pixel generated views are enlarged with the
+   same upscaler as small photos (Real-ESRGAN) instead of being stretched.
 
 **Tips for good results:** one subject, seen whole, from the front or at a slight angle, sharp and evenly
 lit; a plain background helps the cut-out. If the result has a defect, try another *Variation* number.
 
 **Honest limits:**
 
-* The texture is finished in three steps. The side the photo doesn't show is copied from the mirrored
-  side that it does, where the model is symmetric; what the photo clearly shows is never painted over. The colours are cleaned of speckle. Last, the seams of
+* The texture is finished in three steps. The half the photo sees at a slant takes the
+  markings of the half it sees best, where the model is symmetric. The colours are cleaned of speckle. Last, the seams of
   the texture are levelled, so both sides of each seam have the same colour (on a test model the typical
   colour jump across a seam went from 10.7 to 4.6).
 * The front of the texture comes from your photo, including any lighting and shadows in it (a photo

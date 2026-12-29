@@ -352,7 +352,8 @@ def photo_paint_class():
         bake_info: Dict[str, Any] = {}
         use_photo = True  # False: Tencent's bake (the "Match texture to photo" option off)
         clean_colors = True  # photo_bake.clean_texture (the "Clean colours" option)
-        mirror_hidden = True  # photo_bake.mirror_hidden_side (the "Mirror the photo's side" option)
+        mirror_hidden = True  # photo_bake.mirror_sides (the "Mirror the photo's side" option)
+        sharpen_views = None  # makes the six 512 px views 4x bigger (Engine._sharpen_views); None: as they are
 
         @torch.no_grad()
         def __call__(self, mesh, image):
@@ -368,16 +369,25 @@ def photo_paint_class():
             camera_info = [(((azim // 30) + 9) % 12) // {-20: 1, 0: 1, 20: 1, -90: 3, 90: 3}[elev]
                            + {-20: 0, 0: 12, 20: 24, -90: 36, 90: 40}[elev] for azim, elev in zip(azims, elevs)]
             views = self.models["multiview_model"]([prompt], normal_maps + position_maps, camera_info)
+            if self.sharpen_views is not None:
+                views = self.sharpen_views(views)
             views = [v.resize((cfg.render_size, cfg.render_size)) for v in views]
             rgba = np.asarray(photo.convert("RGBA")) if self.use_photo and photo.mode in ("RGBA", "LA", "P") else None
             texture, mask, self.bake_info = photo_bake.bake(
                 self.render, views, elevs, azims, weights, cfg.bake_exp, rgba,
                 log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+            # How much of each texel is the photo's; carried through the mirroring as a 4th channel.
+            share = self.bake_info.pop(photo_bake.PHOTO_SHARE, None)
             if self.mirror_hidden and self.bake_info.get("used") in ("projected", "colours"):
                 t0 = time.time()
-                texture, mask, mirror_info = photo_bake.mirror_hidden_side(
+                if share is not None:
+                    texture = torch.cat([texture, share.to(texture.dtype)], dim=-1)
+                texture, mask, mirror_info = photo_bake.mirror_sides(
                     self.render, texture, mask, self.bake_info["elevation"], self.bake_info["azimuth"],
                     log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+                if share is not None:
+                    # A copy, not a view: Tencent's fill-in (C++) reads the memory as if it had 3 channels.
+                    texture, share = texture[..., :3].contiguous(), texture[..., 3:].contiguous()
                 self.bake_info.update(mirror_info)
                 print(f"[texture] mirroring took {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
@@ -387,7 +397,7 @@ def photo_paint_class():
             self.render.vtx_pos, self.render.vtx_uv = vtx
             if self.clean_colors:
                 t0 = time.time()
-                filled = photo_bake.clean_texture(filled)
+                filled = photo_bake.clean_texture(filled, None if share is None else share[..., 0].cpu().numpy())
                 print(f"[texture] colours cleaned in {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             # Last: both sides of every seam of the texture get the same colour (no lines on the model).
             t0 = time.time()
@@ -657,6 +667,27 @@ class Engine:
         return paint
 
     @staticmethod
+    def _sharpen_views(views):
+        """The six generated views are 512 px each; Real-ESRGAN (the photo step's upscaler) makes them
+        4x bigger with crisp edges, instead of stretching them. An improvement, never a reason to stop."""
+        import numpy as np
+        import torch
+        from PIL import Image
+
+        import photo_prep
+
+        t0 = time.time()
+        try:
+            weights = photo_prep.ensure_upscaler(models_dir(), log=lambda t: print(f"[prep] {t}", file=sys.stderr, flush=True))
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            big = [Image.fromarray(photo_prep.upscale4(np.array(v.convert("RGB")), weights, device)) for v in views]
+            print(f"[texture] views sharpened in {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
+            return big
+        except Exception as e:  # noqa: BLE001
+            print(f"[texture] views not sharpened: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            return views
+
+    @staticmethod
     def _on_demand_paint(cfg, progress: Progress):
         """Low-memory texturing (GPUs under 14 GB, PCs with 16 GB of RAM). The light-removal model
         (about 2.2 GB) runs wholly on the GPU. The six-view model's UNet (3.4 GB) is loaded straight
@@ -728,6 +759,7 @@ class Engine:
                 paint.use_photo = photo_match
                 paint.clean_colors = clean_colors
                 paint.mirror_hidden = mirror_hidden
+                paint.sharpen_views = self._sharpen_views
                 progress("texture", {"message": "Painting the texture (this is the slow part)…"})
                 t = time.time()
                 mesh = paint(mesh, image=image)

@@ -43,16 +43,21 @@ MIN_OVERLAP_COLOR = 0.60
 # Where the photo and the colour-matched model disagree by more than these colour differences (Lab
 # Delta E, compared slightly blurred) the photo fades out: there the shape does not match the photo
 # (a spike of the photo falls on the body of the model), and the model's own colours are kept.
-AGREE_DE = (14.0, 34.0)
+AGREE_DE = (20.0, 45.0)
 # Below this share the projected photo is not trusted at all (agreement after the colour match).
 MIN_AGREEMENT = 0.7
 # Above this mean colour difference (0..1 RGB) between the photo and the generated texture where both
-# see the model, they do not show the same parts: the photo is not used.
+# see the model, they do not show the same parts: the photo is not used. A photo full of contrast
+# (glowing crystals on dark scales) differs more even where it matches, so the limit is at least this
+# share of the photo's own contrast (its mean difference from its mean colour). Measured: the right
+# view reaches 0.57-0.71 of it, a wrong side or another creature 0.73-1.0 (and those already fail
+# MIN_LIKENESS: 0.40 at most, against 0.60 and more).
 MAX_COLOR_ERROR = 0.10
+MAX_COLOR_ERROR_SHARE = 0.78
 # Camera choice by colours (photo_likeness, a colour correlation); below MIN_LIKENESS
 # the photo is not used (the camera is not certain, and the wrong one paints the wrong parts).
 QUICK_MIN_OVERLAP = 0.5  # quick (box) outline fit below which a view's colours are not compared
-MIN_LIKENESS = 0.55
+MIN_LIKENESS = 0.50
 # A per-colour correction larger than this (Lab Delta E) is shrunk to it: a texture should be
 # corrected towards the photo, never repainted by a bad match.
 MAX_COLOR_SHIFT = 25.0
@@ -67,6 +72,10 @@ PALETTE_REACH = 12.0
 SEARCH_ELEVS = (-10, 0, 10, 20, 30)
 SEARCH_AZIM_STEP = 10
 FIT = 256  # size at which outlines are compared
+
+# Entry of bake()'s info with how much of each texel comes from the photo (T x T x 1 torch, 0..1), for
+# clean_texture. Not a number: take it out before the info is passed on.
+PHOTO_SHARE = "_photo_share"
 
 Log = Callable[[str], None]
 
@@ -480,7 +489,9 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
         info["color_error_before"], info["color_error_after"] = round(before, 4), round(after, 4)
         # Judged after the overall colour fit: a more saturated or darker texture is still the same
         # parts; the wrong side is not, whatever the tint.
-        if fitted > MAX_COLOR_ERROR:
+        contrast = float(np.abs(dst - dst.mean(0)).mean())
+        info["photo_contrast"] = round(contrast, 4)
+        if fitted > max(MAX_COLOR_ERROR, MAX_COLOR_ERROR_SHARE * contrast):
             return unused(f"the photo's colours differ too much from the model's ({fitted:.3f} after an "
                           "overall colour fit), so it does not show the parts it seems to")
         if after < before:
@@ -512,6 +523,7 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
 
     total = weight_sum + photo_w
     texture = (generated * weight_sum + photo_tex * photo_w) / torch.clamp(total, min=1e-8)
+    info[PHOTO_SHARE] = photo_w / torch.clamp(total, min=1e-8)
     return texture, total > 1e-8, info
 
 
@@ -528,9 +540,17 @@ MIRROR_SEEN = (0.30, 0.65)
 MIRROR_MATCH = 0.01           # a mirrored point must be this close to the surface (share of the model's size)
 MIRROR_MIN_SYMMETRIC = 0.6    # share of the surface that must be mirror-symmetric to mirror at all
 MIRROR_NORMAL = 0.5           # the mirrored surface must face the same way (dot of normals)
-# What the photo clearly shows is never painted over, also not to make a slanted far side match the
-# near one: painted faces and markings are rarely exactly symmetric on the model, so that puts half a
-# second eye beside the first and cuts markings off (selftest.py checks this).
+# (What the photo clearly shows is not painted over here: copying texel by texel at a slant puts half
+# a second eye beside the first. match_halves copies whole halves instead, which cannot do that.)
+
+# Both halves alike (match_halves).
+MATCH_MIN_TURN = 8.0      # degrees between the photo's direction and the mirror plane; below, it shows both sides alike
+MATCH_MIN_SYMMETRIC = 0.45  # share of the surface that must be mirror-symmetric (checked again texel by texel)
+MATCH_REACH = 0.03        # a mirrored point may be this far off the surface (share of the model's size)
+MATCH_RIM_NORMAL = -0.3   # as MIRROR_NORMAL, for the rims of raised patches
+MATCH_AREA = 0.05         # radius of the area around a point that must be alike too (share of the size)
+MATCH_AREA_SHARE = (0.65, 0.8)  # how much of that area must be alike: none of the copy, all of it
+MATCH_SMOOTH = 0.012      # the edge of a part that is not alike fades over this distance (share of the size)
 
 
 def _texel_features(render, per_vertex):
@@ -616,7 +636,12 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
         info["mirrored"] = 0.0
         return texture, mask, info
 
-    src = S > 0.5
+    # Only from painted texels: an unpainted one is black, and copying it would keep the fill-in
+    # step (uv_inpaint) from colouring that spot.
+    painted = mask.reshape(-1).cpu().numpy()[covered.reshape(-1).cpu().numpy()]
+    src = (S > 0.5) & painted
+    if not src.any():
+        return texture, mask, info
     targets = np.arange(len(S))
     tree = cKDTree(P[src])
     src_index = np.nonzero(src)[0]
@@ -641,6 +666,7 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     w = np.minimum(close, S[chosen]) * (1 - K[targets])
     keep = w > 1e-3
     targets, chosen, w = targets[keep], chosen[keep], w[keep]
+    w = np.where(painted[targets], w, w > 0.5).astype(np.float32)  # never mixed with an unpainted texel's black
 
     flat = texture.reshape(-1, texture.shape[-1]).clone()
     cov_index = torch.nonzero(covered.reshape(-1), as_tuple=False)[:, 0].cpu().numpy()
@@ -657,6 +683,144 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     return flat.reshape(texture.shape), new_mask.reshape(mask.shape), info
 
 
+def match_halves(render, texture, mask, p_elev: float, p_azim: float,
+                 log: Log = lambda _: None) -> Tuple["object", "object", Dict[str, Any]]:
+    """Gives both halves of a mirror-symmetric creature the same markings: everything on the half
+    the photo sees at a slant (the far eye of a three-quarter photo is squeezed, cut off or guessed)
+    is replaced by the mirror image of the half the photo sees best. Whole halves up to the mirror
+    plane, so an eye is always replaced as a whole. Parts whose shape has no mirror image (a tail that
+    curls to one side, a raised arm) keep their own colours."""
+    import torch
+    import trimesh
+    from scipy.spatial import cKDTree
+
+    info: Dict[str, Any] = {"matched": 0.0}
+    pos = _texel_features(render, render.vtx_pos)
+    covered = _texel_features(render, torch.ones_like(render.vtx_pos[:, :1]))[..., 0] > 0.5
+    normals = torch.tensor(trimesh.geometry.mean_vertex_normals(
+        vertex_count=render.vtx_pos.shape[0], faces=render.pos_idx.cpu().numpy(),
+        face_normals=trimesh.triangles.normals(render.vtx_pos[render.pos_idx.long()].cpu().numpy())[0]),
+        dtype=torch.float32, device=render.vtx_pos.device)
+    nrm = _texel_features(render, normals)
+    cov = covered.cpu().numpy()
+    P = pos.cpu().numpy()[cov].astype(np.float32)
+    if len(P) < 1000:
+        return texture, mask, info
+    N = nrm.cpu().numpy()[cov].astype(np.float32)
+    N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-8)
+    rng = np.random.default_rng(0)
+    normal, offset, symmetric = find_mirror_plane(P[rng.choice(len(P), min(40000, len(P)), replace=False)].astype(np.float64))
+    info["symmetric"] = round(symmetric, 3)
+    if symmetric < MATCH_MIN_SYMMETRIC:
+        log(f"halves not matched: the model is mirror-symmetric on only {symmetric:.0%} of it")
+        return texture, mask, info
+
+    # The half the photo sees best: where the surface it sees faces it most squarely.
+    res = max(render.default_resolution[0], int(texture.shape[0]))
+    _, cos, _ = render.back_project(np.ones((res, res, 1), np.float32), p_elev, p_azim)
+    square = np.clip(cos[..., 0].cpu().numpy()[cov], 0, 1)
+    side = P @ normal.astype(np.float32) - offset
+    seen = square > 0.2
+    if seen.sum() < 100:
+        return texture, mask, info
+    # The photo's direction: the mean normal of what faces it squarely, against the mirror plane.
+    front = N[square > 0.9].mean(0) if (square > 0.9).sum() > 100 else N[seen].mean(0)
+    # The renderer mirrors the mesh, so its normals may point inwards; what the photo sees lies
+    # towards the camera.
+    if front @ (P[seen].mean(0) - P.mean(0)) < 0:
+        front = -front
+    turn = float(np.degrees(np.arcsin(np.clip(front @ normal / max(np.linalg.norm(front), 1e-8), -1, 1))))
+    info["turn"] = round(turn, 1)
+    if abs(turn) < MATCH_MIN_TURN:
+        log(f"halves not matched: the photo shows both sides alike ({abs(turn):.0f} degrees off the middle)")
+        return texture, mask, info
+    if turn < 0:
+        normal, offset, side = -normal, -offset, -side
+    size = float(np.linalg.norm(P.max(0) - P.min(0)))
+
+    good = np.nonzero(side > -0.002 * size)[0]
+    weak = np.nonzero(side < 0)[0]
+    tree = cKDTree(P[good])
+    n32 = normal.astype(np.float32)
+    q = P[weak] - 2 * side[weak, None] * n32
+    qn = N[weak] - 2 * (N[weak] @ n32)[:, None] * n32
+    dist, idx = tree.query(q, k=6, distance_upper_bound=MATCH_REACH * size, workers=-1)
+    found = np.isfinite(dist)
+    idx = np.where(found, idx, 0)
+    # The nearest whose surface faces the mirrored way (not the other face of a thin spike).
+    agree = np.einsum("tkc,tc->tk", N[good[idx]], qn)
+    facing = (agree >= MIRROR_NORMAL) & found
+    # The rim of a raised patch may have no twin: it takes the nearest surface that does not face
+    # away, or the old patch's outline would stay behind.
+    facing = np.where(facing.any(1)[:, None], facing, (agree >= MATCH_RIM_NORMAL) & found)
+    pick = np.argmax(facing, axis=1)
+    rows = np.arange(len(pick))
+    ok = facing[rows, pick]
+    near = np.where(ok, dist[rows, pick] / size, 1.0)
+    alike = np.clip(2 - 2 * near / MATCH_REACH, 0, 1).astype(np.float32)
+    # Judged over a neighbourhood, so single texels do not keep a speck of the old eye.
+    probe = rng.choice(len(weak), min(60000, len(weak)), replace=False)
+    near_d, near_i = cKDTree(P[weak[probe]]).query(P[weak], k=12, workers=-1)
+    # (Surface with only its other face nearby says nothing either way.)
+    telling = (ok | ~found.any(1))[probe]
+    fall = np.exp(-(near_d / (MATCH_SMOOTH * size)) ** 2) * np.where(telling, 1.0, 0.02)[near_i] + 1e-6
+    w = (alike[probe][near_i] * fall).sum(1) / fall.sum(1)
+    w = np.clip((w - 0.35) / 0.3, 0, 1)
+    # And over the whole area around it: where the two sides are shaped differently, a few matching
+    # spots would only make a patchwork of both.
+    few = probe[:8000]
+    good_enough = np.where(telling[:8000], alike[few], np.nan)
+    around = cKDTree(P[weak[few]]).query_ball_point(P[weak[few]], MATCH_AREA * size, workers=-1)
+    area = np.array([np.nan_to_num(np.nanmean(np.r_[good_enough[a], 0.5])) for a in around], np.float32)
+    area_d, area_i = cKDTree(P[weak[few]]).query(P[weak], k=8, workers=-1)
+    fall = np.exp(-(area_d / (0.3 * MATCH_AREA * size)) ** 2) + 1e-6
+    area = (area[area_i] * fall).sum(1) / fall.sum(1)
+    w = w * np.clip((area - MATCH_AREA_SHARE[0]) / (MATCH_AREA_SHARE[1] - MATCH_AREA_SHARE[0]), 0, 1)
+
+    flat = texture.reshape(-1, texture.shape[-1]).clone()
+    cov_index = np.nonzero(cov.reshape(-1))[0]
+    painted = mask.reshape(-1).cpu().numpy()
+    # The colour between the nearest texels (one nearest texel alone gives ragged outlines).
+    sample = P[good[rng.choice(len(good), min(4000, len(good)), replace=False)]]
+    texel = float(np.median(tree.query(sample, k=2)[0][:, 1]))  # distance between neighbouring texels
+    step = np.where(facing & painted[cov_index[good[idx]]], dist, np.inf)
+    usable = np.isfinite(step)
+    first = np.where(usable.any(1), step.min(1), 0)[:, None]
+    mix = np.where(usable, np.exp(-0.5 * ((np.where(usable, step, 0) - first) / max(texel, 1e-9)) ** 2), 0)
+    total = mix.sum(1)
+    orphan = weak[(total <= 0) & (w > 0.5)]  # inside a part that is alike, but nothing to copy: filled in below
+    w = np.where(total > 0, w, 0)
+    w = np.where(painted[cov_index[weak]], w, w > 0.5)  # never mixed with an unpainted texel's black
+    keep = w > 1e-3
+    t_idx = torch.tensor(cov_index[weak[keep]], device=flat.device)
+    s_idx = torch.tensor(cov_index[good[idx[keep]]], device=flat.device)
+    share = torch.tensor(mix[keep] / total[keep, None], dtype=flat.dtype, device=flat.device)
+    wt = torch.tensor(w[keep], dtype=flat.dtype, device=flat.device)[:, None]
+    flat[t_idx] = flat[t_idx] * (1 - wt) + (flat[s_idx] * share[..., None]).sum(1) * wt
+    new_mask = mask.reshape(-1).clone()
+    new_mask[t_idx[wt[:, 0] > 0.5]] = True
+    # Painted texels just outside the texture's islands still hold the old colours, which would show
+    # as an outline: they are filled again from the new ones (uv_inpaint).
+    changed = torch.zeros(covered.shape, dtype=torch.float32, device=flat.device)
+    changed.reshape(-1)[t_idx[wt[:, 0] > 0.5]] = 1
+    beside = torch.nn.functional.max_pool2d(changed[None, None], 9, 1, 4)[0, 0] > 0
+    new_mask[(beside & ~covered.to(flat.device)).reshape(-1)] = False
+    new_mask[torch.tensor(cov_index[orphan], device=flat.device)] = False
+    info["matched"] = round(float((w > 0.5).mean()), 3)
+    log(f"both halves matched: {info['matched']:.0%} of the half the photo sees at a slant ({abs(turn):.0f} degrees) "
+        f"took the other half's markings (model mirror-symmetric on {symmetric:.0%})")
+    return flat.reshape(texture.shape), new_mask.reshape(mask.shape), info
+
+
+def mirror_sides(render, texture, mask, p_elev: float, p_azim: float,
+                 log: Log = lambda _: None) -> Tuple["object", "object", Dict[str, Any]]:
+    """Both halves alike (match_halves), then what is still hidden from its mirror image
+    (mirror_hidden_side), which also reaches parts of the half the photo sees best."""
+    texture, mask, info = match_halves(render, texture, mask, p_elev, p_azim, log)
+    texture, mask, hidden = mirror_hidden_side(render, texture, mask, p_elev, p_azim, log)
+    return texture, mask, {**info, **hidden}
+
+
 # Clean colours (the "game-art" look): edge-preserving flattening at FLAT_RADIUS texels (for a 2048
 # texture; scaled with the size) and FLAT_RANGE colour levels, FLAT_KEEP of the original mixed back
 # for soft shading, then saturation times FLAT_SATURATION.
@@ -665,22 +829,32 @@ FLAT_RANGE = 28
 FLAT_KEEP = 0.15
 FLAT_SATURATION = 1.25
 FLAT_LEVELS = 3  # image pyramid levels: wider blotches are flattened too
+# With the photo painted on, its own drawing (scales, fur, facets) is kept this much, and colours are
+# only lifted a little: they already are the photo's.
+FLAT_KEEP_PHOTO = 0.95
+FLAT_SATURATION_PHOTO = 1.08
 
 
-def clean_texture(texture: np.ndarray) -> np.ndarray:
+def clean_texture(texture: np.ndarray, photo_share: Optional[np.ndarray] = None) -> np.ndarray:
     """Evens out a finished texture (H x W x 3, uint8): blotches from blending views and the photo's
     shading are flattened into clean colour regions, while edges between regions (a spike's tip, an
     eye's pupil and highlight) stay sharp; then colours are made a little more vivid. Run after the
-    gaps between UV islands are filled, so no black seeps in from them."""
+    gaps between UV islands are filled, so no black seeps in from them. `photo_share` (H x W, 0..1) is
+    how much of each texel comes from the photo: there the detail is kept, only blotches from blending
+    the generated views are flattened."""
     import cv2
 
     tex = np.ascontiguousarray(texture[..., :3]).astype(np.uint8)
     radius = max(3, round(FLAT_RADIUS * tex.shape[0] / 2048))
     flat = cv2.pyrMeanShiftFiltering(tex, radius, FLAT_RANGE, maxLevel=FLAT_LEVELS)
     flat = cv2.bilateralFilter(flat, 7, 25, 5)
-    mix = cv2.addWeighted(flat.astype(np.float32), 1 - FLAT_KEEP, tex.astype(np.float32), FLAT_KEEP, 0)
+    keep = np.full(tex.shape[:2], FLAT_KEEP, np.float32)
+    if photo_share is not None:
+        share = cv2.GaussianBlur(np.clip(photo_share, 0, 1).astype(np.float32), (0, 0), max(1.0, radius / 2))
+        keep += (FLAT_KEEP_PHOTO - FLAT_KEEP) * np.clip(share * 1.5 - 0.25, 0, 1)
+    mix = flat.astype(np.float32) * (1 - keep[..., None]) + tex.astype(np.float32) * keep[..., None]
     hsv = cv2.cvtColor(np.clip(mix, 0, 255).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
-    hsv[..., 1] = np.clip(hsv[..., 1] * FLAT_SATURATION, 0, 255)
+    hsv[..., 1] = np.clip(hsv[..., 1] * (FLAT_SATURATION if photo_share is None else FLAT_SATURATION_PHOTO), 0, 255)
     return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
 
 

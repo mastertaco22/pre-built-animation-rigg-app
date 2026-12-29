@@ -46,6 +46,8 @@ export interface PhotoUse {
   color_error_after?: number
   /** Share of the hidden texels painted from their mirror image (photo_bake.mirror_hidden_side). */
   mirrored?: number
+  /** Share of the half seen at a slant that took the other half's markings (photo_bake.match_halves). */
+  matched?: number
   /** Share of the model that is mirror-symmetric. */
   symmetric?: number
 }
@@ -56,7 +58,9 @@ export function describePhotoUse (p: PhotoUse | undefined): string {
   if (p?.used === undefined) return 'painted from generated views only'
   const fit = `outline match ${pct(p.overlap)}`
   if (p.used === 'no') return `photo not used, Hunyuan3D's own texture kept (${p.reason ?? fit}). Another Variation may fit better.`
-  const mirror = p.mirrored !== undefined && p.mirrored > 0
+  const mirror = (p.matched ?? 0) > 0.5
+    ? '; both sides matched to the photo\'s best side'
+    : (p.mirrored ?? 0) > 0
     ? '; hidden side mirrored from the photo\'s side'
     : p.symmetric !== undefined ? '; hidden side kept (the model is not mirror-symmetric)' : ''
   if (p.used === 'colours') return `colours matched to the photo (${fit}, too low to paint the photo on)${mirror}`
@@ -148,7 +152,7 @@ interface CreateState {
   photoMatch: boolean
   /** Flatten blotches into clean colour regions and lift saturation (photo_bake.clean_texture). */
   cleanColors: boolean
-  /** Paint the side the photo does not show from its mirror image (photo_bake.mirror_hidden_side). */
+  /** Paint the side the photo does not show from its mirror image (photo_bake.mirror_sides). */
   mirrorHidden: boolean
   seed: number
   result: CreateResult | null

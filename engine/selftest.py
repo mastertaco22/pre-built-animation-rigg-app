@@ -170,6 +170,16 @@ def test_photo_bake() -> None:
           f"clean colours: blotchiness {before:.1f} -> {after:.1f}, edge kept ({edge:.0f}), "
           f"highlight kept ({clean[205, 205].min()})")
 
+    # Where the photo is painted on, its own drawing (scales, fur) is kept instead of flattened.
+    share = np.zeros((1024, 1024), np.float32)
+    share[600:] = 1
+    kept = photo_bake.clean_texture(noisy, share)
+    part = lambda im, rows: float(cv2.cvtColor(im, cv2.COLOR_RGB2LAB)[rows, 100:460, 0].astype(np.float32).std())
+    photo_part, painted_part = slice(700, 1000), slice(260, 500)
+    check(part(kept, photo_part) > 0.8 * part(noisy, photo_part) and part(kept, painted_part) < 0.6 * part(noisy, painted_part),
+          f"clean colours keep the photo's detail: {part(noisy, photo_part):.1f} -> {part(kept, photo_part):.1f} on the photo's part, "
+          f"{part(noisy, painted_part):.1f} -> {part(kept, painted_part):.1f} on the painted part")
+
     # Local correction: a photo shifted by 4 pixels is moved back onto the view.
     view = np.zeros((256, 256, 3), np.float32)
     cv2.circle(view, (128, 128), 70, (0.2, 0.4, 0.8), -1)
@@ -225,6 +235,25 @@ def test_photo_bake() -> None:
           f"photo camera search, front or back: found azimuth {azim:g} (photo taken at 35; outline from 145 "
           f"overlaps {twin:.2f} too), colours alike on {like:.0%}")
 
+    # A photo full of contrast (glowing crystals on dark scales) that the painted views only roughly
+    # follow is still used; one with nothing to do with the model is not.
+    patchy = [Image.fromarray(cv2.resize(np.random.default_rng(20 + i).integers(0, 256, (5, 5, 3), np.uint8),
+                                         (256, 256), interpolation=cv2.INTER_NEAREST)) for i in range(6)]
+    patchwork, _, _ = photo_bake.bake(render, patchy, elevs, azims, weights, 4, None)
+    shot_colors = photo_bake.render_texture(render, patchwork, 0, 35, 256)
+    speckle = cv2.GaussianBlur(np.random.default_rng(6).normal(0, 1, (256, 256, 1)).astype(np.float32), (0, 0), 1.5)[..., None]
+    crystal = shot.copy()
+    crystal[..., :3] = (np.clip(shot_colors + speckle / speckle.std() * 0.2, 0, 1) * 255).astype(np.uint8)
+    _, _, info = photo_bake.bake(render, patchy, elevs, azims, weights, 4, crystal)
+    check(info["used"] == "projected" and info["color_error_fitted"] > photo_bake.MAX_COLOR_ERROR,
+          f"photo with strong contrast used: {info['used']} (colour error {info['color_error_fitted']}, "
+          f"contrast {info['photo_contrast']})")
+    other = shot.copy()
+    patches = np.random.default_rng(7).random((6, 6, 3)).astype(np.float32)
+    other[..., :3] = (cv2.resize(patches, (256, 256), interpolation=cv2.INTER_NEAREST) * 255).astype(np.uint8)
+    _, _, info = photo_bake.bake(render, views, elevs, azims, weights, 4, other)
+    check(info["used"] == "no", f"unrelated photo not used ({info.get('reason', '')})")
+
     # Mirroring the hidden side: a symmetric creature (body, head, tail; y is up in a GLB) painted
     # green on the photo's side and magenta on the other gets green on both; a lopsided one is left.
     body = trimesh.creation.box(extents=[1.2, 0.7, 0.5])
@@ -265,6 +294,33 @@ def test_photo_bake() -> None:
         changed = max(changed, float((out - noise)[shown].abs().max()))
     check(changed == 0.0 and both_sides < 0.95,
           f"mirroring leaves what the photo clearly shows as it is (largest change {changed:.3f})")
+    # Both halves alike: a patterned photo half and a plain other half; afterwards the other half has
+    # the pattern's mirror image (so both eyes match) and the photo's half is untouched.
+    for azim in (30, 60):
+        _, cos_q, _ = render.back_project(np.ones((256, 256, 1), np.float32), 0, azim)
+        shown = (cos_q[..., 0] > 0.9) & covered
+        half = pos[..., 1] * (1 if float(pos[..., 1][shown].mean()) > 0 else -1)
+        waves = lambda p: 0.5 + 0.4 * torch.sin(torch.stack([p[..., 0], p[..., 1].abs(), p[..., 2]], -1) * 6)
+        pattern = waves(pos)
+        tex = torch.where((half > 0)[..., None], pattern, magenta)
+        out, _, info = photo_bake.match_halves(render, tex, mask, 0, azim)
+        weak, good = covered & (half < -0.03), covered & (half > 0.03)
+        off_before, off_after = (float((t - pattern)[weak].abs().mean()) for t in (tex, out))
+        check(info["matched"] > 0.9 and off_after < 0.2 * off_before and torch.equal(out[good], tex[good]),
+              f"both halves alike, photo from {azim}: {info['matched']:.0%} matched, difference {off_before:.3f} -> {off_after:.3f}, "
+              "the photo's half unchanged")
+    # The share of the photo travels along as a fourth channel.
+    out4, _, _ = photo_bake.mirror_sides(render, torch.cat([tex, (half > 0)[..., None].float()], -1), mask, 0, azim)
+    check(out4.shape[-1] == 4 and float(out4[..., 3][weak].mean()) > 0.8, "mirrored parts count as painted from the photo")
+
+    # A spot no view painted (black) is never copied as if it were a colour.
+    holes = torch.rand(mask.shape, device=pos.device, generator=torch.Generator(device=pos.device).manual_seed(1)) < 0.4
+    holed, holed_mask = torch.where(holes, torch.zeros_like(pattern), pattern), mask & ~holes
+    for mirror in (photo_bake.mirror_hidden_side, photo_bake.match_halves):
+        out, out_mask, _ = mirror(render, holed, holed_mask, 0, azim)
+        dark = int(((out.max(-1).values < 0.05) & (pattern.max(-1).values > 0.1) & out_mask[..., 0] & covered).sum())
+        check(dark == 0, f"{mirror.__name__}: unpainted spots are left to be filled in ({dark} black texels marked as painted)")
+
     # A lopsided rock (the hull of random points) has no mirror plane.
     rock = trimesh.convex.convex_hull(np.random.default_rng(3).normal(size=(14, 3)) * [1.0, 0.6, 0.8])
     rock = rock.subdivide().subdivide()
