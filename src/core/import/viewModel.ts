@@ -1,4 +1,4 @@
-import { Box3, Vector3, type BufferGeometry, type Material, type Mesh, type Object3D, type Texture } from 'three'
+import { Box3, Vector3, type AnimationClip, type BufferGeometry, type Material, type Mesh, type Object3D, type Texture } from 'three'
 import { ImportError } from './errors'
 import { readModel, type ImportFormat, type ImportSource } from './ModelImporter'
 
@@ -19,6 +19,7 @@ export interface ModelFacts {
 
 export interface ViewedModel {
   root: Object3D
+  clips: AnimationClip[]
   /** Read again after `onTextures`: separate texture files have no size before that. */
   facts: () => ModelFacts
   warnings: string[]
@@ -44,6 +45,7 @@ export async function openForViewing (sources: ImportSource[], onTextures?: () =
   const size = new Box3().setFromObject(root).getSize(new Vector3())
   return {
     root,
+    clips,
     warnings,
     facts: () => ({
       format, triangles, vertices, bones, animations: clips.length, materials: materials.size, textures: textures.size,

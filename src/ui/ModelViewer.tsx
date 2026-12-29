@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react'
-import { closeView, rigView, showView, sourcesOf, useView, viewFiles } from '../state/view'
+import { openEditor } from '../state/edit'
+import { closeView, replaceView, rigView, saveView, showView, sourcesOf, useView, viewFiles } from '../state/view'
 import { ModelCanvas, type CanvasLoad } from './ModelCanvas'
 
 const num = (x: number): string => (x >= 100 ? x.toFixed(0) : x >= 1 ? x.toFixed(2) : x.toPrecision(2))
 const fileSize = (b: number): string => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
 
-/** "View models": open files to look at them. Nothing is changed. */
+/** "View models": open files to look at them, or change a copy in the editor. */
 export function ModelViewer () {
   const items = useView(s => s.items)
   const item = useView(s => s.items.find(i => i.id === s.activeId))
@@ -29,7 +30,7 @@ export function ModelViewer () {
             <div key={i.id} className={`char ${i === item ? 'active' : ''}`} onClick={() => showView(i.id)} data-testid="view-item">
               <div className="char-body">
                 <div className="char-name" title={i.name}>{i.name}</div>
-                <div className="char-status">{i.format} · {fileSize(i.bytes)}</div>
+                <div className="char-status">{i.format} · {fileSize(i.bytes)}{i.edited?.saved === false ? ' · not saved' : ''}</div>
               </div>
               <button className="x" title="Close" onClick={e => { e.stopPropagation(); closeView(i.id) }}>×</button>
             </div>
@@ -37,6 +38,12 @@ export function ModelViewer () {
         </div>
         <div className="list-actions">
           <button className="btn primary" onClick={open}>Open models…</button>
+          <button
+            className="btn" disabled={item === undefined || loaded === null} data-testid="view-edit"
+            onClick={() => { if (item !== undefined) openEditor({ name: item.name, load: async () => await sourcesOf(item.files), done: glb => replaceView(item.id, glb) }) }}
+          >Edit model…
+          </button>
+          {item?.edited !== undefined && <button className="btn" onClick={() => { void saveView(item) }} data-testid="view-save">Save as GLB…</button>}
           <button className="btn" disabled={item === undefined || loaded === null} onClick={() => { if (item !== undefined) void rigView(item) }} data-testid="view-rig">Rig this model</button>
         </div>
       </aside>
@@ -47,7 +54,7 @@ export function ModelViewer () {
               <div className="dropzone-card">
                 <div className="dropzone-icon">⤓</div>
                 <h2>Drop a model here to look at it</h2>
-                <p>GLB, glTF, FBX or OBJ, with or without a skeleton. The file is only shown, never changed.</p>
+                <p>GLB, glTF, FBX or OBJ, with or without a skeleton. The file on your disk is never changed.</p>
                 <button className="btn primary big" onClick={open}>Open models…</button>
               </div>
             </div>

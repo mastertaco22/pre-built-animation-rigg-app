@@ -113,6 +113,8 @@ export interface CreateResult {
   poseError?: string
   /** The user asked for the photo's pose instead. */
   keepPose: boolean
+  /** Which versions were changed in the editor. */
+  edited?: { original?: true, posed?: true }
   stats: GenerateStats
 }
 
@@ -349,6 +351,17 @@ export function finishedModel (r: CreateResult): { glb: Uint8Array, camera: [num
 export function setKeepPhotoPose (keepPose: boolean): void {
   const res = get().result
   if (res !== null) set({ result: { ...res, keepPose } })
+}
+
+/** Puts a model changed in the editor in place of the one that is shown. */
+export function replaceFinished (r: CreateResult, glb: Uint8Array, triangles: number, vertices: number): void {
+  if (get().result !== r) return // another model was made in the meantime
+  const stats = { ...r.stats, triangles, vertices }
+  set({
+    result: r.posed !== null && !r.keepPose
+      ? { ...r, stats, posed: { ...r.posed, glb }, edited: { ...r.edited, posed: true } }
+      : { ...r, stats, original: glb, edited: { ...r.edited, original: true } }
+  })
 }
 
 /** One line for the result card: how the pose was made symmetric. */

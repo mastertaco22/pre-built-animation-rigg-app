@@ -101,8 +101,28 @@ Models made in centimeters (common for FBX) are converted to meters.
 The **View models** tab opens files just to look at them: GLB, glTF, FBX or OBJ, by button or by dragging
 them onto the window. Drag turns the model, the wheel zooms, the right button moves it. The toolbar has fixed
 views, a slow spin, a plain grey view without textures, the wireframe, and the skeleton if the file has one;
-the corner lists triangles, vertices, textures, bones and size. Files are only shown, never changed;
+the corner lists triangles, vertices, textures, bones and size. The files on your disk are never changed;
 **Rig this model** sends the open one to the rigger. Animations in a file are counted but not played.
+
+## Edit a model
+
+**Edit model** (on the Create tab's result card, and in *View models*) fixes small things without making the
+model again. The right mouse button turns the view while a tool is active.
+
+* **Remove a part:** *Circle a part* selects the part nearest to you inside the line, through to its back, but not
+  what stands behind it; *Brush a part* adds or, with *Take away*, removes from the selection. **Remove selected
+  part** cuts it off and closes the hole with a patch that carries on the curve of the body, in the colours
+  around the hole. The patch has no fine pattern (scales, fur); paint or copy some over it if you need it.
+* **Fix the texture**, painting straight onto the model: **Paint** a colour (Alt+click picks one), **Copy other
+  side** (a bad eye becomes the mirror image of the good one), **Copy a spot** (Alt+click the place to copy),
+  **From picture** (put a circle around an eye in the photo, click where it goes on the model), and **Soften**.
+* Undo and redo cover everything. **Keep changes** puts the edited model on the result card, or in the viewer as
+  a copy to save as GLB. In a rigged model the skeleton, weights and animations stay (also the bones of a
+  removed leg).
+
+The editor cannot add new parts or reshape the body. Painting needs a model with a texture, and on models whose
+parts share spots of one texture (small colour palettes) paint shows in every place that shares them; the
+editor warns about that.
 
 ## Create from photo
 
@@ -353,6 +373,7 @@ src/core/autorig    the one-click pipeline: orient → detect → place joints �
 src/core/rig        body templates (joints + bones), rig builder, curve skeleton, joint placement
 src/core/pose       pose reading and straightening (T-pose, evening out left and right), symmetric shape, mirror symmetry
 src/core/skin       bone-heat automatic weights (Web Worker)
+src/core/edit       model editor: selecting, cutting and closing holes, painting on the surface, undo
 src/core/export     GLB / glTF ZIP export with validation, binary FBX writer, Mixamo naming
 src/core/import     model loading (GLB/GLTF/FBX/OBJ) and clean-up
 src/viewer          Three.js viewport (skeleton, joints, weights, test pose)

@@ -3,7 +3,7 @@
 // open the human sample -> it is detected and rigged automatically -> test pose ->
 // weights view -> download GLB (validated with the Khronos glTF validator) -> download
 // FBX with Mixamo names (checked byte-level, texture embedded) -> open two more models
-// at once -> turn one around -> adjust joints -> download all as ZIP -> glTF ZIP -> model viewer ->
+// at once -> turn one around -> adjust joints -> download all as ZIP -> glTF ZIP -> model viewer and editor ->
 // Create from photo with a stand-in engine, its 3D preview, saving and rigging.
 //
 // Needs Playwright with Chromium:  npm i -D playwright && npx playwright install chromium
@@ -203,6 +203,40 @@ try {
   await page.click('[data-testid=mode-rig]')
   check(await page.locator('[data-testid=char-item]').count() === 4, 'viewed models are not added to the rigger')
 
+  // 11c. Edit a viewed model: circle a part, remove it, undo, paint, and save the copy.
+  await page.click('[data-testid=mode-view]')
+  await page.locator('[data-testid=view-item]').first().click()
+  await modelShown(page)
+  const facts = async (pg) => Number((await pg.textContent('[data-testid=view-facts]')).match(/Triangles([\d,]+)/)[1].replace(/,/g, ''))
+  const before = await facts(page)
+  await page.click('[data-testid=view-edit]')
+  await page.waitForSelector('[data-testid=editor][data-state=ready]', { timeout: 30000 })
+  const view = await page.locator('[data-testid=edit-view]').boundingBox()
+  const at = (x, y) => [view.x + view.width * x, view.y + view.height * y]
+  const drag = async (pg, points) => { await pg.mouse.move(...points[0]); await pg.mouse.down(); for (const q of points.slice(1)) await pg.mouse.move(...q, { steps: 4 }); await pg.mouse.up() }
+  // The bottom right quarter around the middle: a leg.
+  await drag(page, [at(0.5, 0.62), at(0.75, 0.62), at(0.75, 0.95), at(0.5, 0.95), at(0.5, 0.64)])
+  await page.waitForSelector('[data-testid=edit-remove]:not([disabled])')
+  await page.screenshot({ path: join(outDir, '11c-selected.png') })
+  await page.click('[data-testid=edit-remove]')
+  check(/hole is closed/.test(await page.textContent('[data-testid=edit-note]')), 'the editor removes a circled leg and closes the hole')
+  await page.click('[data-testid=edit-paint]')
+  const unpainted = await page.locator('[data-testid=edit-view] canvas').screenshot()
+  await page.mouse.click(...at(0.5, 0.45))
+  await page.mouse.move(...at(0.02, 0.98))
+  check(!unpainted.equals(await page.locator('[data-testid=edit-view] canvas').screenshot()), 'painting shows on the model')
+  await page.screenshot({ path: join(outDir, '11c-edited.png') })
+  await page.click('[data-testid=edit-undo]')
+  await page.click('[data-testid=edit-redo]')
+  await page.click('[data-testid=edit-done]')
+  await page.waitForSelector('[data-testid=editor]', { state: 'detached', timeout: 30000 })
+  await modelShown(page)
+  check(await facts(page) < before, `the viewer shows the edited copy (${before} → ${await facts(page)} triangles)`)
+  const editedFile = await downloadBytes(page, () => page.click('[data-testid=view-save]'))
+  const er = await validator.validateBytes(editedFile.data)
+  check(editedFile.name === 'fox_edited.glb' && er.issues.numErrors === 0 && (er.info.resources ?? []).some(r => r.image !== undefined), `the edited copy is valid glTF with its texture (${er.issues.numErrors} errors)`)
+  await page.click('[data-testid=mode-rig]')
+
   // 12. Create from photo with a stand-in engine that returns a lopsided textured model (the human leaning
   // aside with one leg forward): what is saved and rigged is symmetric.
   const cp = await browser.newPage({ viewport: { width: 1280, height: 820 } })
@@ -250,6 +284,16 @@ try {
   const previewShare = await modelShown(cp)
   check(previewShare > 0.02, `the result card shows the model in 3D (${(previewShare * 100).toFixed(1)}% of the preview)`)
   await cp.screenshot({ path: join(outDir, '12-created.png') })
+  await cp.click('[data-testid=edit-result]')
+  await cp.waitForSelector('[data-testid=editor][data-state=ready]', { timeout: 30000 })
+  await cp.click('[data-testid=edit-picture]')
+  check(await cp.locator('[data-testid=edit-picture-area] img').count() === 1, 'the editor offers the photo the model was made from')
+  await cp.click('[data-testid=edit-paint]')
+  const cv = await cp.locator('[data-testid=edit-view]').boundingBox()
+  await cp.mouse.click(cv.x + cv.width / 2, cv.y + cv.height * 0.45)
+  await cp.click('[data-testid=edit-done]')
+  await cp.waitForSelector('[data-testid=editor]', { state: 'detached', timeout: 30000 })
+  check(await modelShown(cp) > 0.02, 'the result card shows the edited model')
   await cp.click('[data-testid=save-result]')
   await cp.waitForFunction(() => window.saved.length === 1)
   const created = new Uint8Array(await cp.evaluate(() => window.saved[0]))

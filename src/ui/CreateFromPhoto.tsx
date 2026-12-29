@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, finishedModel, generate,
+  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, finishedModel, generate, replaceFinished,
   installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setMode, setOptions, setPrep, useCreate
 } from '../state/create'
 import { viewFiles } from '../state/view'
+import { openEditor, useEdit } from '../state/edit'
+import type { ImportSource } from '../core/import/ModelImporter'
 import { ModelCanvas } from './ModelCanvas'
 import { TouchUp } from './TouchUp'
 
@@ -254,6 +256,10 @@ function Result (): ReactElement {
   const generating = useCreate(s => s.busy === 'generate')
   const t = r.stats.times
   const { glb } = finishedModel(r)
+  const editing = useEdit(s => s.job !== null)
+  const cutoutUrl = useCreate(s => s.cutoutUrl)
+  const load = async (): Promise<ImportSource[]> => [{ name: `${r.name}.glb`, data: glb.slice().buffer }]
+  const edit = (): void => openEditor({ name: r.name, load, photoUrl: cutoutUrl ?? undefined, done: (g, triangles, vertices) => replaceFinished(r, g, triangles, vertices) })
   const view = (): void => {
     viewFiles([new File([glb as Uint8Array<ArrayBuffer>], `${r.name}.glb`, { type: 'model/gltf-binary' })])
     setMode('view')
@@ -263,7 +269,7 @@ function Result (): ReactElement {
       {/* The 3D view is closed while the next model is made: the graphics card needs its memory for that. */}
       {generating
         ? <div className="model-canvas compact off">The preview comes back when the next model is ready.</div>
-        : <ModelCanvas compact modelKey={modelKey(glb)} load={async () => [{ name: `${r.name}.glb`, data: glb.slice().buffer }]} />}
+        : <ModelCanvas compact modelKey={modelKey(glb)} load={load} />}
       <p className="hint">Drag to turn, scroll to zoom. <button className="link" onClick={view} data-testid="view-result">Open in the viewer</button></p>
       <dl className="stats">
         <dt>Triangles</dt><dd>{r.stats.triangles.toLocaleString()} <em>(from {r.stats.highTriangles.toLocaleString()})</em></dd>
@@ -279,6 +285,10 @@ function Result (): ReactElement {
           Keep the photo's pose instead
         </label>
       )}
+      {r.edited !== undefined && r.posed !== null && (r.keepPose ? r.edited.posed : r.edited.original) === true && (r.keepPose ? r.edited.original : r.edited.posed) !== true && (
+        <p className="hint">Your edits are on the other pose; this one is unchanged.</p>
+      )}
+      <button className="btn big" disabled={generating || editing} onClick={edit} data-testid="edit-result">Edit model (remove a part, fix an eye)…</button>
       <button className="btn primary big" onClick={() => { void rigResult() }} data-testid="rig-result">Open in the rigger</button>
       <button className="btn big" onClick={() => { void saveResult() }} data-testid="save-result">Save model (GLB)…</button>
       <p className="hint">“Open in the rigger” adds it to your characters; with “Rig automatically” on it gets a skeleton straight away.</p>

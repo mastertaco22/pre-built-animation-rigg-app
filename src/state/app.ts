@@ -530,7 +530,7 @@ async function exportItem (id: string): Promise<{ fileName: string, data: Uint8A
   return { fileName: res.fileName, data: res.data }
 }
 
-function download (fileName: string, data: Uint8Array): void {
+export function download (fileName: string, data: Uint8Array): void {
   const url = URL.createObjectURL(new Blob([data as BlobPart], { type: 'application/octet-stream' }))
   const a = document.createElement('a')
   a.href = url; a.download = fileName

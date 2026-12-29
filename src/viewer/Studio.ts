@@ -1,6 +1,6 @@
 import {
   ACESFilmicToneMapping, AmbientLight, BufferAttribute, AnimationMixer, Box3, Color, DirectionalLight, Float32BufferAttribute,
-  GridHelper, Group, HemisphereLight, LoopOnce, LoopRepeat, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+  GridHelper, Group, HemisphereLight, LoopOnce, LoopRepeat, MOUSE, Mesh, MeshBasicMaterial, MeshStandardMaterial,
   PCFSoftShadowMap, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene, ShadowMaterial, PlaneGeometry, SRGBColorSpace,
   Vector2, Vector3, WebGLRenderer, type AnimationAction, type AnimationClip, type Bone, type Material, type Object3D, type SkinnedMesh
 } from 'three'
@@ -172,6 +172,14 @@ export class Studio {
     this.displayGroup.add(holder)
     this.bones.showSkeleton(bones)
     this.setPlain(this.plain)
+  }
+
+  /**
+   * For the editor: the left button belongs to the tool, the right one turns the view and the middle
+   * one moves it. With `leftTurns` the left button turns the view as usual.
+   */
+  setEditControls (leftTurns: boolean): void {
+    this.controls.mouseButtons = { LEFT: leftTurns ? MOUSE.ROTATE : null, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.ROTATE }
   }
 
   setBonesVisible (on: boolean): void { this.bones.group.visible = on; this.dirty = true }
