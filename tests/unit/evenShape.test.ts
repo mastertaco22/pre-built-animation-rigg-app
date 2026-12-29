@@ -73,7 +73,7 @@ describe('making a finished model symmetric without a rig', () => {
 describe('the model that Create from photo hands over', () => {
   const stats = { vertices: 1, triangles: 1, highTriangles: 1, textured: true, seconds: 1, times: {}, peakMB: null, photo: { used: 'projected' as const, azimuth: 90 } }
   const original = new Uint8Array([1]); const glb = new Uint8Array([2])
-  const made: CreateResult = { name: 'x', original, keepPose: false, stats, posed: { glb, pose: { tpose: false, straightened: false, shapeKept: false, bodyType: 'blob', before: 0.7, after: 0.95, reason: 'not done for this body type' } } }
+  const made: CreateResult = { name: 'x', original, keepPose: false, stats, posed: { glb, plain: glb, sides: 'made', triangles: 2, vertices: 4, pose: { tpose: false, straightened: false, shapeKept: false, bodyType: 'blob', before: 0.7, after: 0.95, reason: 'not done for this body type', best: 'left' } } }
 
   it('is the symmetric one, facing straight ahead', () => {
     expect(finishedModel(made)).toEqual({ glb, camera: [0, 0, 1] })
@@ -81,10 +81,11 @@ describe('the model that Create from photo hands over', () => {
   })
   it('is the generated one when the user wants the photo\'s pose or posing failed, and says so', () => {
     expect(finishedModel({ ...made, keepPose: true }).glb).toBe(original)
-    expect(finishedModel({ ...made, posed: null }).camera[0]).toBeCloseTo(-1)
+    expect(finishedModel({ ...made, posed: null }).camera[0]).toBeCloseTo(1)
     expect(describePose({ ...made, posed: null, poseError: 'broken' })).toMatch(/failed: broken/)
   })
   it('does not call a model symmetrical that is not', () => {
-    expect(describePose({ ...made, posed: { glb, pose: { ...made.posed!.pose, after: 0.6 } } })).toMatch(/^partly/)
+    expect(describePose({ ...made, posed: { ...made.posed!, pose: { ...made.posed!.pose, after: 0.6 } } })).toMatch(/^partly/)
+    expect(describePose({ ...made, posed: { ...made.posed!, sides: 'left' } })).toMatch(/^symmetrical: its left side is cloned/)
   })
 })

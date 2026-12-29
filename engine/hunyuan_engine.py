@@ -145,6 +145,82 @@ def download_models(progress: Progress) -> None:
                 time.sleep(5 * attempt)
 
 
+# Pieces that hang in the air (the tip of a leaf whose thin stem got lost): at most this share of the
+# surface, and at least this far from the rest (share of the model's size).
+FLOATING_AREA = 0.01
+FLOATING_GAP = 0.004
+
+
+def drop_floating(mesh):
+    """Removes small pieces that touch nothing. Separate parts that lie against the body (eyes, armour)
+    stay, whatever their size."""
+    import numpy as np
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    from trimesh.grouping import unique_rows
+
+    if len(mesh.faces) == 0:
+        return mesh
+    _, point = unique_rows(mesh.vertices)  # vertices split at seams count as one
+    corners = np.asarray(point).reshape(-1)[mesh.faces]
+    a, b = corners[:, [0, 1]].reshape(-1), corners[:, [1, 2]].reshape(-1)
+    n = int(corners.max()) + 1
+    _, label = connected_components(coo_matrix((np.ones(len(a), np.int8), (a, b)), shape=(n, n)), directed=False)
+    part = label[corners[:, 0]]
+    area = np.bincount(part, weights=mesh.area_faces)
+    size = float(np.linalg.norm(mesh.extents))
+    centers = mesh.triangles.reshape(-1, 3), np.repeat(part, 3)
+    small = [p for p in np.flatnonzero(area) if area[p] <= FLOATING_AREA * area.sum()]
+    keep = np.ones(len(mesh.faces), bool)
+    # From the largest: a bead that touches a kept piece stays with it.
+    rest = ~np.isin(centers[1], small)
+    for p in sorted(small, key=lambda q: -area[q]):
+        mine = centers[1] == p
+        gap = float(cKDTree(centers[0][rest]).query(centers[0][mine])[0].min()) if rest.any() else 0.0
+        if gap > FLOATING_GAP * size:
+            gap = _surface_gap(mesh, keep & (part != p) & ~np.isin(part, [q for q in small if area[q] < area[p]]), centers[0][mine])
+        if gap > FLOATING_GAP * size:
+            keep[part == p] = False
+        else:
+            rest |= mine
+    if keep.all():
+        return mesh
+    print(f"[shape] {len(set(part[~keep]))} loose piece(s) removed, {area[np.unique(part[~keep])].sum() / area.sum():.1%} of the surface",
+          file=sys.stderr, flush=True)
+    mesh.update_faces(keep)
+    mesh.remove_unreferenced_vertices()
+    return mesh
+
+
+def _surface_gap(mesh, faces, points) -> float:
+    """Shortest distance from `points` to the given faces (corner distances overlook large triangles)."""
+    import numpy as np
+    from trimesh.triangles import closest_point
+
+    tris = mesh.triangles[faces]
+    if len(tris) == 0:
+        return 0.0
+    best = np.inf
+    for q in points[:: max(1, len(points) // 60)]:
+        best = min(best, float(np.linalg.norm(closest_point(tris, np.repeat(q[None], len(tris), 0)) - q, axis=1).min()))
+    return best
+
+
+def not_metal(mesh) -> None:
+    """Writes "not metal" into the material. Left out, glTF means solid metal, and a dark creature looks
+    almost black in the app and in game engines."""
+    material = getattr(mesh.visual, "material", None)
+    if material is None:
+        return
+    if hasattr(material, "to_pbr"):
+        material = mesh.visual.material = material.to_pbr()
+    material.metallicFactor = 0.0
+    material.roughnessFactor = 0.9
+    if material.baseColorTexture is not None:
+        material.baseColorFactor = [255, 255, 255, 255]  # the texture's own colours, not tinted
+
+
 def smooth_normals(mesh):
     """Area-weighted smooth vertex normals, shared by vertices at the same position (UV seams split
     vertices; without sharing, every seam would show as a crease). Hunyuan3D's output has no normals,
@@ -384,7 +460,8 @@ def photo_paint_class():
                     texture = torch.cat([texture, share.to(texture.dtype)], dim=-1)
                 texture, mask, mirror_info = photo_bake.mirror_sides(
                     self.render, texture, mask, self.bake_info["elevation"], self.bake_info["azimuth"],
-                    log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+                    log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True),
+                    lens=self.bake_info.get("perspective", 0.0))
                 if share is not None:
                     # A copy, not a view: Tencent's fill-in (C++) reads the memory as if it had 3 channels.
                     texture, share = texture[..., :3].contiguous(), texture[..., 3:].contiguous()
@@ -751,6 +828,7 @@ class Engine:
             mesh = FloaterRemover()(mesh)
             mesh = DegenerateFaceRemover()(mesh)
             mesh = FaceReducer()(mesh, max_facenum=faces)
+            mesh = drop_floating(mesh)
             times["lowpoly"] = round(time.time() - t, 1)
 
             photo_info: Dict[str, Any] = {}
@@ -773,6 +851,7 @@ class Engine:
             raise EngineError("memory", "The graphics card ran out of memory. Close other programs that use the GPU "
                                         "(games, browsers with 3D tabs) or choose a 1024 texture, then try again.") from e
         smooth_normals(mesh)
+        not_metal(mesh)
         mesh.export(out_path, include_normals=True)
         peak = torch.cuda.max_memory_allocated() / 1024**2 if torch.cuda.is_available() else None
         return {

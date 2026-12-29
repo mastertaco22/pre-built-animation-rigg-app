@@ -1,4 +1,4 @@
-import { LoadingManager, type Object3D, type AnimationClip } from 'three'
+import { LoadingManager, type AnimationClip, type Material, type Mesh, type MeshStandardMaterial, type Object3D } from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
@@ -123,6 +123,23 @@ function readError (err: unknown, sources: ImportSource[]): ImportError {
   return new ImportError(`Could not read "${pickMainFile(sources.map(s => s.name)).name}". The file may be broken or use unsupported features.`, msg)
 }
 
+/** The roughness the photo-to-3D engine wrote before it said that its creatures are not metal. */
+const ENGINE_ROUGHNESS = 0.9036
+
+/**
+ * Models made from a photo by earlier versions do not say how metallic they are, which glTF reads as
+ * solid metal: dark creatures then look almost black. They are skin and scales, not metal.
+ */
+function notMetal (root: Object3D): void {
+  root.traverse(o => {
+    const material = (o as Mesh).material as Material | Material[] | undefined
+    if (material === undefined) return
+    for (const m of (Array.isArray(material) ? material : [material]) as MeshStandardMaterial[]) {
+      if (m.metalness === 1 && m.metalnessMap === null && Math.abs(m.roughness - ENGINE_ROUGHNESS) < 1e-3) m.metalness = 0
+    }
+  })
+}
+
 /**
  * Reads a model file without changing it. `onTextures` is called when separate texture files have
  * finished loading (FBX and OBJ load them after the model).
@@ -183,6 +200,7 @@ export async function readModel (sources: ImportSource[], onTextures?: () => voi
         root = gltf.scene ?? gltf.scenes?.[0]
         if (root === undefined) throw new ImportError('The glTF file contains no scene.')
         clips = gltf.animations ?? []
+        if (/^Creature Auto Rigger|mikedh\/trimesh/.test(gltf.asset?.generator ?? '')) notMetal(root)
         break
       }
       case 'fbx': {

@@ -18,6 +18,6 @@ describe('describePhotoUse (result card line for the photo bake)', () => {
       .toContain("hidden side mirrored from the photo's side")
     expect(describePhotoUse({ used: 'projected', overlap: 0.8, azimuth: 35, agreement: 0.9, matched: 0.86, mirrored: 0, symmetric: 0.57 }))
       .toContain('both sides matched')
-    expect(describePhotoUse({ used: 'colours', overlap: 0.65, mirrored: 0, symmetric: 0.3 })).toContain('not mirror-symmetric')
+    expect(describePhotoUse({ used: 'colours', overlap: 0.65, mirrored: 0, symmetric: 0.3 })).toBe('colours matched to the photo (outline match 65 %, too low to paint the photo on)')
   })
 })

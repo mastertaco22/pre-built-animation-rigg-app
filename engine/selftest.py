@@ -61,7 +61,9 @@ def test_rasterizer() -> None:
 
 
 def test_mesh_tools() -> None:
+    import numpy as np
     import trimesh
+    import hunyuan_engine
     from hunyuan_engine import add_source_to_path
 
     add_source_to_path()
@@ -80,6 +82,28 @@ def test_mesh_tools() -> None:
     low = mesh_uv_wrap(low)
     uv = low.visual.uv
     check(uv is not None and uv.min() >= 0 and uv.max() <= 1, f"UV unwrap (xatlas): {len(low.vertices)} vertices with UVs")
+
+    # Crumbs in the air go; a bead lying against the body and a big separate part stay.
+    def ball(radius: float, x: float):
+        b = trimesh.creation.icosphere(subdivisions=2, radius=radius)
+        b.apply_translation([x, 0, 0])
+        return b
+
+    parts = [ball(1.0, 0), ball(0.08, 1.4), ball(0.08, 1.07), ball(0.5, -2.5)]
+    left = hunyuan_engine.drop_floating(trimesh.util.concatenate(parts))
+    check(len(left.faces) == 3 * len(parts[0].faces) and abs(left.bounds[1][0] - 1.15) < 0.01,
+          f"floating crumbs: {len(parts) * len(parts[0].faces)} -> {len(left.faces)} triangles")
+
+    # glTF reads a missing metallicFactor as solid metal.
+    from PIL import Image
+
+    skin = trimesh.creation.box()
+    skin.visual = trimesh.visual.TextureVisuals(uv=np.zeros((len(skin.vertices), 2)), image=Image.new("RGB", (4, 4), (200, 30, 30)))
+    hunyuan_engine.not_metal(skin)
+    data = skin.export(file_type="glb")
+    material = json.loads(data[20:20 + int.from_bytes(data[12:16], "little")])["materials"][0]["pbrMetallicRoughness"]
+    check(material.get("metallicFactor") == 0 and "baseColorTexture" in material
+          and min(material.get("baseColorFactor", [1])) == 1, f"the texture is not marked as metal or tinted ({material})")
 
 
 def test_low_memory_parts() -> None:
@@ -208,15 +232,33 @@ def test_photo_bake() -> None:
     seen = photo_bake.silhouette(render, 20, 40, 256)
     shot = np.zeros((256, 256, 4), np.uint8)
     shot[seen] = [200, 120, 90, 255]
-    elev, azim, iou, _, _ = photo_bake.find_photo_view(render, shot)
+    elev, azim, iou, _, _, _ = photo_bake.find_photo_view(render, shot)
     check(iou > 0.95, f"photo camera search: found elevation {elev:g}, azimuth {azim:g} "
                       f"(photo taken at 20, 40), outline overlap {iou:.3f}")
     # The same photo, small (a 120-pixel screenshot): it must be placed at its own size.
     small = cv2.resize(shot, (120, 120), interpolation=cv2.INTER_AREA)
     small[..., 3] = np.where(small[..., 3] > 127, 255, 0)
-    elev, azim, iou, _, _ = photo_bake.find_photo_view(render, small)
+    elev, azim, iou, _, _, _ = photo_bake.find_photo_view(render, small)
     check(iou > 0.9 and abs(azim - 40) <= 10, f"photo camera search, small photo (120 px): found elevation {elev:g}, "
                                               f"azimuth {azim:g}, outline overlap {iou:.3f}")
+
+    # A photo taken from close by (big near foot, small far one): a flat view cannot line up with it.
+    near = photo_bake.silhouette(render, 10, 40, 256, 0.45)
+    shot = np.zeros((256, 256, 4), np.uint8)
+    shot[near] = [200, 120, 90, 255]
+    flat = max(photo_bake.fit_photo(photo_bake._photo_alpha(shot)[0], photo_bake.silhouette(render, e, a, 256))[0]
+               for e in (5, 10, 15) for a in (35, 40, 45))
+    elev, azim, iou, _, _, lens = photo_bake.find_photo_view(render, shot)
+    check(iou > 0.95 and lens > 0.2 and iou > flat, f"photo camera search, photo with perspective: found elevation {elev:g}, azimuth {azim:g}, "
+                                      f"perspective {lens:g} (taken at 10, 40, 0.45), overlap {iou:.3f} (flat {flat:.3f})")
+    # What is painted on through that camera is seen in the same place through it.
+    ys, xs = np.mgrid[0:256, 0:256] / 255.0
+    picture = np.stack([xs, ys, 1 - xs], -1).astype(np.float32)
+    baked, cos, _ = photo_bake.back_project(render, picture, 10, 40, 0.45)
+    again = photo_bake.render_texture(render, baked, 10, 40, 256, 0.45)
+    facing = photo_bake.render_texture(render, (cos > 0.6).float().repeat(1, 1, 3), 10, 40, 256, 0.45)[..., 0] > 0.99
+    off = float(np.abs(again - picture)[facing].mean())
+    check(facing.sum() > 2000 and off < 0.03, f"photo projected with perspective lands where the photo shows it (error {off:.3f})")
 
     # Front or back: a box looks the same from 35 degrees and from 145; its colours do not. A photo
     # from 35 must be put at 35 (the wrong side repaints the whole model with the photo's colours).
@@ -230,7 +272,7 @@ def test_photo_bake() -> None:
     shot[..., :3] = (np.clip(photo_bake.render_texture(render, painted, 0, 35, 256), 0, 1) * 255).astype(np.uint8)
     shot[..., 3] = photo_bake.silhouette(render, 0, 35, 256) * 255
     twin = photo_bake.fit_photo(photo_bake._photo_alpha(shot)[0], photo_bake.silhouette(render, 0, 145, photo_bake.FIT))[0]
-    elev, azim, iou, _, like = photo_bake.find_photo_view(render, shot, texture=painted)
+    elev, azim, iou, _, like, _ = photo_bake.find_photo_view(render, shot, texture=painted)
     check(abs(azim - 35) <= 5 and like > 0.9,
           f"photo camera search, front or back: found azimuth {azim:g} (photo taken at 35; outline from 145 "
           f"overlaps {twin:.2f} too), colours alike on {like:.0%}")

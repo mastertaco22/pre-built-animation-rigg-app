@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, finishedModel, generate, replaceFinished,
+  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, setSides, shownSize, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, finishedModel, generate, replaceFinished,
   installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setMode, setOptions, setPrep, useCreate
 } from '../state/create'
 import { viewFiles } from '../state/view'
 import { openEditor, useEdit } from '../state/edit'
 import type { ImportSource } from '../core/import/ModelImporter'
+import type { Sides } from '../core/pose/symmetricModel'
 import { ModelCanvas } from './ModelCanvas'
 import { TouchUp } from './TouchUp'
 
@@ -202,9 +203,9 @@ function Workbench () {
           <input type="checkbox" checked={s.photoMatch} disabled={working || !s.textured} onChange={e => setOptions({ photoMatch: e.target.checked })} data-testid="photo-match" />
           Match texture to photo
         </label>
-        <label className="check" title="Eyes and markings are made the same on both sides, copied from the side your photo shows best (creatures are left-right symmetric). Legs in different poses keep their own. Turn off if your creature's two sides should differ.">
-          <input type="checkbox" checked={s.mirrorHidden} disabled={working || !s.textured || !s.photoMatch} onChange={e => setOptions({ mirrorHidden: e.target.checked })} data-testid="mirror-hidden" />
-          Match both sides (eyes, markings)
+        <label className="check" title="The side your photo shows best is cloned onto the other: the same shape, eyes and markings on both. You can switch sides in the result. Turn off if your creature's two sides should differ.">
+          <input type="checkbox" checked={s.mirrorHidden} disabled={working} onChange={e => setOptions({ mirrorHidden: e.target.checked })} data-testid="mirror-hidden" />
+          Both sides the same (clone the best side)
         </label>
         <label className="check" title="Evens out blotches and the photo's shading into clean colour regions, keeps edges sharp, and makes colours a little more vivid.">
           <input type="checkbox" checked={s.cleanColors} disabled={working || !s.textured} onChange={e => setOptions({ cleanColors: e.target.checked })} data-testid="clean-colors" />
@@ -272,13 +273,24 @@ function Result (): ReactElement {
         : <ModelCanvas compact modelKey={modelKey(glb)} load={load} />}
       <p className="hint">Drag to turn, scroll to zoom. <button className="link" onClick={view} data-testid="view-result">Open in the viewer</button></p>
       <dl className="stats">
-        <dt>Triangles</dt><dd>{r.stats.triangles.toLocaleString()} <em>(from {r.stats.highTriangles.toLocaleString()})</em></dd>
-        <dt>Vertices</dt><dd>{r.stats.vertices.toLocaleString()}</dd>
+        <dt>Triangles</dt><dd>{shownSize(r).triangles.toLocaleString()} <em>(from {r.stats.highTriangles.toLocaleString()})</em></dd>
+        <dt>Vertices</dt><dd>{shownSize(r).vertices.toLocaleString()}</dd>
         <dt>Texture</dt><dd data-testid="photo-use">{r.stats.textured ? describePhotoUse(r.stats.photo) : 'none'}</dd>
         <dt>Time</dt><dd>{formatSeconds(r.stats.seconds)} <em>(shape {t.shape ?? 0} s{t.texture !== undefined ? `, texture ${t.texture} s` : ''})</em></dd>
         <dt>Pose</dt><dd data-testid="create-pose">{describePose(r)}</dd>
         {r.stats.peakMB !== null && <><dt>GPU memory</dt><dd>{(r.stats.peakMB / 1024).toFixed(1)} GB peak</dd></>}
       </dl>
+      {r.posed !== null && !r.keepPose && (
+        <label className="field" title="Left and right are the creature's own. Pick the side with the better face; the other becomes its mirror image.">
+          <span>Both sides {r.edited?.posed === true && <em>(changing this drops your edits)</em>}</span>
+          <select className="select" value={r.posed.sides} disabled={generating || editing} onChange={e => { void setSides(e.target.value as Sides) }} data-testid="clone-side">
+            {(['left', 'right'] as const).map(side => (
+              <option key={side} value={side}>Clone its {side} side{r.posed?.pose.best === side ? ' (seen best in the photo)' : ''}</option>
+            ))}
+            <option value="made">Keep both as made</option>
+          </select>
+        </label>
+      )}
       {r.posed !== null && (
         <label className="check" title="Rig and save the model exactly as it was generated, in the pose of the photo.">
           <input type="checkbox" checked={r.keepPose} onChange={e => setKeepPhotoPose(e.target.checked)} data-testid="keep-photo-pose" />

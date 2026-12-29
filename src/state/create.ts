@@ -2,7 +2,7 @@
 // (electron/engine.cjs). In a plain browser there is no engine and the mode explains that.
 import { create } from 'zustand'
 import { desktop, importFiles, toast } from './app'
-import { symmetricModel, type SymmetricPose } from '../core/pose/symmetricModel'
+import { symmetricModel, withSides, type Posed, type Sides } from '../core/pose/symmetricModel'
 
 export interface EngineResult<T> { ok: boolean, value?: T, code?: string, error?: string }
 
@@ -48,6 +48,8 @@ export interface PhotoUse {
   mirrored?: number
   /** Share of the half seen at a slant that took the other half's markings (photo_bake.match_halves). */
   matched?: number
+  /** How strong the photo's perspective is (0: flat). */
+  perspective?: number
   /** Share of the model that is mirror-symmetric. */
   symmetric?: number
 }
@@ -60,9 +62,7 @@ export function describePhotoUse (p: PhotoUse | undefined): string {
   if (p.used === 'no') return `photo not used, Hunyuan3D's own texture kept (${p.reason ?? fit}). Another Variation may fit better.`
   const mirror = (p.matched ?? 0) > 0.5
     ? '; both sides matched to the photo\'s best side'
-    : (p.mirrored ?? 0) > 0
-    ? '; hidden side mirrored from the photo\'s side'
-    : p.symmetric !== undefined ? '; hidden side kept (the model is not mirror-symmetric)' : ''
+    : (p.mirrored ?? 0) > 0 ? '; hidden side mirrored from the photo\'s side' : ''
   if (p.used === 'colours') return `colours matched to the photo (${fit}, too low to paint the photo on)${mirror}`
   const az = Math.round(p.azimuth ?? 0)
   const side = az === 0 ? 'from the front' : `${Math.abs(az)}° to the ${az > 0 ? 'side' : 'other side'}`
@@ -112,7 +112,7 @@ export interface CreateResult {
   /** The model as generated, in the photo's pose. */
   original: Uint8Array
   /** The model in a symmetric pose (core/pose/symmetricModel.ts); null when that failed. */
-  posed: { glb: Uint8Array, pose: SymmetricPose } | null
+  posed: Posed | null
   /** Why there is no symmetric version. */
   poseError?: string
   /** The user asked for the photo's pose instead. */
@@ -321,7 +321,7 @@ export async function generate (): Promise<void> {
     const result: CreateResult = { name, original: glb, posed: null, keepPose: false, stats }
     try {
       set({ progress: { message: 'Putting the model in a symmetrical pose…' } })
-      result.posed = await symmetricModel(glb, name, photoCamera(stats.photo), (_f, label) => set({ progress: { message: `Symmetrical pose: ${label}` } }))
+      result.posed = await symmetricModel(glb, name, photoCamera(stats.photo), (_f, label) => set({ progress: { message: `Symmetrical pose: ${label}` } }), mirrorHidden)
     } catch (e) {
       // The generated model is still good: keep it, and say so.
       result.poseError = e instanceof Error ? e.message : String(e)
@@ -338,12 +338,12 @@ export async function generate (): Promise<void> {
  * Direction from the generated model toward the camera that took the photo, in the model's
  * axes. Hunyuan3D builds the shape as seen from the front (+Z); when the texture step matched
  * the photo to a slightly different view, that view's azimuth is used (azimuth 90 = camera
- * on -X, engine/photo_bake.py).
+ * on +X of the saved model, engine/photo_bake.py).
  */
 export function photoCamera (p: PhotoUse | undefined): [number, number, number] {
   const matched = p?.used === 'projected' || p?.used === 'colours'
   const az = (matched ? p?.azimuth ?? 0 : 0) * Math.PI / 180
-  return [-Math.sin(az), 0, Math.cos(az)]
+  return [Math.sin(az), 0, Math.cos(az)]
 }
 
 /** The model to rig or save: in the symmetric pose, unless there is none or the user wants the photo's pose. */
@@ -357,14 +357,33 @@ export function setKeepPhotoPose (keepPose: boolean): void {
   if (res !== null) set({ result: { ...res, keepPose } })
 }
 
+let sidesAsked = 0
+/** Clones the other side, or none. Starts from the model as it was made, so edits to the shown one are lost. */
+export async function setSides (sides: Sides): Promise<void> {
+  const res = get().result
+  if (res === null || res.posed === null || res.posed.sides === sides) return
+  const asked = ++sidesAsked
+  try {
+    const posed = await withSides(res.posed, res.name, sides)
+    if (asked !== sidesAsked || get().result !== res) return // something else was chosen or made meanwhile
+    set({ result: { ...res, posed, edited: { ...res.edited, posed: undefined } } })
+  } catch (e) {
+    toast('error', 'Could not clone that side', e instanceof Error ? e.message : String(e))
+  }
+}
+
+/** Size of the model that is shown. */
+export function shownSize (r: CreateResult): { triangles: number, vertices: number } {
+  return r.posed !== null && !r.keepPose ? r.posed : r.stats
+}
+
 /** Puts a model changed in the editor in place of the one that is shown. */
 export function replaceFinished (r: CreateResult, glb: Uint8Array, triangles: number, vertices: number): void {
   if (get().result !== r) return // another model was made in the meantime
-  const stats = { ...r.stats, triangles, vertices }
   set({
     result: r.posed !== null && !r.keepPose
-      ? { ...r, stats, posed: { ...r.posed, glb }, edited: { ...r.edited, posed: true } }
-      : { ...r, stats, original: glb, edited: { ...r.edited, original: true } }
+      ? { ...r, posed: { ...r.posed, glb, triangles, vertices }, edited: { ...r.edited, posed: true } }
+      : { ...r, stats: { ...r.stats, triangles, vertices }, original: glb, edited: { ...r.edited, original: true } }
   })
 }
 
@@ -372,7 +391,8 @@ export function replaceFinished (r: CreateResult, glb: Uint8Array, triangles: nu
 export function describePose (r: CreateResult): string {
   if (r.posed === null) return `as in the photo (making it symmetrical failed: ${r.poseError ?? 'unknown error'})`
   if (r.keepPose) return 'as in the photo'
-  const { tpose, straightened, before, after, reason, shapeKept } = r.posed.pose
+  const { sides, pose: { tpose, straightened, before, after, reason, shapeKept } } = r.posed
+  if (sides !== 'made') return `symmetrical${tpose ? ', T-pose' : ''}: its ${sides} side is cloned onto the ${sides === 'left' ? 'right' : 'left'}`
   if (shapeKept && !straightened) return 'already symmetrical, kept as made'
   const pct = (x: number): string => `${Math.round(x * 100)} %`
   const how = tpose ? 'T-pose' : straightened ? 'limbs evened out' : 'left and right evened out'

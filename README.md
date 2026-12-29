@@ -161,7 +161,8 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    drawn from a washed-out, light-removed copy of the photo, so the front loses detail (eyes, markings)
    and colours drift (pink spikes turn purple). The shape model turns the subject to face forward, so
    the app first finds the camera your photo was taken from (it compares the photo's outline with the
-   model seen from every 10° around and from -10° to 30° up, then refines). It then lines the photo up,
+   model seen from every 10° around and from -10° to 30° up, then refines, together with the photo's
+   perspective: a creature drawn with a big near foot and a small far one does not fit a flat view). It then lines the photo up,
    corrects small local offsets with optical flow, projects it onto the surfaces that face that camera,
    and colour-matches the painted parts the photo does not show (one colour transform, then per-colour
    corrections, so purple spikes turn pink without changing a green body). Where the photo disagrees
@@ -173,15 +174,15 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    at all (a photo placed on the wrong side would repaint the whole model). The result card says what
    happened, and `engine.log` records the camera, overlap and colour error. The option "Match texture
    to photo" turns all of this off.
-6. **Match both sides (eyes, markings)** (option, on by default, needs Match texture to photo): in a
-   three-quarter photo the far eye is squeezed or cut off, and Hunyuan3D guesses it. Creatures are
-   left-right symmetric, so the app finds the model's mirror plane (the vertical plane the surface is
-   most symmetric about) and gives the half the photo sees at a slant the mirror image of the half it
-   sees best, whole halves up to the middle, so an eye is always replaced as a whole. Parts whose shape
-   differs between the sides (a leg in another pose, a tail to one side) keep their own colours. A
-   model less than 45 % symmetric, or a photo taken straight from the front, is left alone. Marks in
-   the photo itself, such as a light reflection, are mirrored too. Turn it off if the creature's two
-   sides should differ (an eye patch, one odd ear).
+6. **Both sides the same (clone the best side)** (option, on by default): in a three-quarter photo the far
+   eye is squeezed or cut off, and Hunyuan3D guesses it. Creatures are left-right symmetric, so once the pose
+   has been straightened the app turns a head that looks aside to the front, swings a tail that curls to one
+   side into the middle, cuts the model down its middle and replaces the side the photo shows worst by the
+   mirror image of the other: shape, eyes and markings (`src/core/pose/cloneSide.ts`). Both sides use the
+   same place in the texture, so painting an eye in the editor changes both. On the result card you can
+   clone the other side instead, or keep both as made (for a creature that holds something in one hand, or
+   whose sides should differ). Before that, the engine gives the parts the photo does not show the colours of
+   their mirror image, where the model is symmetric (`engine/photo_bake.py`).
 7. **Clean colours** (option, on by default): the parts painted by Hunyuan3D are flattened with an
    edge-preserving filter (OpenCV mean shift and bilateral), so blotches from blending views become
    clean colour regions while edges, eyes and highlights stay sharp. Parts painted from your photo keep
@@ -194,8 +195,7 @@ lit; a plain background helps the cut-out. If the result has a defect, try anoth
 
 **Honest limits:**
 
-* The texture is finished in three steps. The half the photo sees at a slant takes the
-  markings of the half it sees best, where the model is symmetric. The colours are cleaned of speckle. Last, the seams of
+* The texture is finished in steps: the colours are cleaned of speckle, and last, the seams of
   the texture are levelled, so both sides of each seam have the same colour (on a test model the typical
   colour jump across a seam went from 10.7 to 4.6).
 * The front of the texture comes from your photo, including any lighting and shadows in it (a photo

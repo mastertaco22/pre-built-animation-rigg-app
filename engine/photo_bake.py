@@ -26,6 +26,7 @@ colour-matched model (the shape differs there), so a mismatched spike does not p
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -72,6 +73,13 @@ PALETTE_REACH = 12.0
 SEARCH_ELEVS = (-10, 0, 10, 20, 30)
 SEARCH_AZIM_STEP = 10
 FIT = 256  # size at which outlines are compared
+# Perspectives tried for the photo (_camera: the model's radius over the camera's distance), the step
+# they are refined by, and what perspective must gain to be used: a red dragon drawn from close by went
+# from an overlap of 0.67 to 0.80 with 0.35, creatures drawn flat fit best at 0.
+LENSES = (0.2, 0.4)
+LENS_STEP = 0.05
+MAX_LENS = 0.6
+LENS_COST = 0.02
 
 # Entry of bake()'s info with how much of each texel comes from the photo (T x T x 1 torch, 0..1), for
 # clean_texture. Not a number: take it out before the info is passed on.
@@ -80,21 +88,56 @@ PHOTO_SHARE = "_photo_share"
 Log = Callable[[str], None]
 
 
-def silhouette(render, elev: float, azim: float, res: int) -> np.ndarray:
+@contextmanager
+def _camera(render, elev: float, azim: float, lens: float):
+    """The renderer with the photo's perspective for one view. `lens` is how close the camera is: the
+    model's radius over its distance; 0 is Tencent's flat camera (no perspective). The picture is
+    framed so that the whole model is in it."""
+    if lens <= 0:
+        yield
+        return
+    from hy3dgen.texgen.differentiable_renderer.camera_utils import (get_mv_matrix,
+                                                                      get_perspective_projection_matrix)
+
+    flat = render.camera_proj_mat, render.camera_distance
+    points = render.vtx_pos[:, :3].cpu().numpy()
+    radius = float(np.linalg.norm(points, axis=1).max())
+    distance = radius / min(lens, 0.8)
+    mv = get_mv_matrix(elev=elev, azim=azim, camera_distance=distance, center=None)
+    seen = points @ mv[:3, :3].T + mv[:3, 3]
+    slope = 1.04 * float((np.abs(seen[:, :2]) / -seen[:, 2:]).max())
+    render.camera_distance = distance
+    render.camera_proj_mat = get_perspective_projection_matrix(
+        2 * np.degrees(np.arctan(slope)), 1.0, 0.9 * (distance - radius), distance + 1.1 * radius)
+    try:
+        yield
+    finally:
+        render.camera_proj_mat, render.camera_distance = flat
+
+
+def back_project(render, image, elev: float, azim: float, lens: float = 0.0):
+    """MeshRender.back_project with the photo's perspective."""
+    with _camera(render, elev, azim, lens):
+        return render.back_project(image, elev, azim)
+
+
+def silhouette(render, elev: float, azim: float, res: int, lens: float = 0.0) -> np.ndarray:
     """Which pixels of view (elev, azim) the model covers, in the same frame back_project uses."""
-    _, pos_clip = render.get_pos_from_mvp(elev, azim, None, None)
+    with _camera(render, elev, azim, lens):
+        _, pos_clip = render.get_pos_from_mvp(elev, azim, None, None)
     rast, _ = render.raster_rasterize(pos_clip, render.pos_idx, resolution=[res, res])
     return (rast[0, ..., -1] > 0).cpu().numpy()
 
 
-def render_texture(render, texture, elev: float, azim: float, res: int) -> np.ndarray:
+def render_texture(render, texture, elev: float, azim: float, res: int, lens: float = 0.0) -> np.ndarray:
     """The model with `texture` (T x T x 3 torch) seen from (elev, azim): res x res x 3, 0..1, black
     background. Samples the texture the way back_project writes it (row = v, column = u).
     (MeshRender.render does not work with the custom rasterizer in this Hunyuan3D-2 version.)"""
     import torch
     import torch.nn.functional as F
 
-    _, pos_clip = render.get_pos_from_mvp(elev, azim, None, None)
+    with _camera(render, elev, azim, lens):
+        _, pos_clip = render.get_pos_from_mvp(elev, azim, None, None)
     rast, _ = render.raster_rasterize(pos_clip, render.pos_idx, resolution=[res, res])
     uv, _ = render.raster_interpolate(render.vtx_uv[None, ...], rast, render.uv_idx)
     grid = uv[..., :2].reshape(1, res, res, 2) * 2 - 1
@@ -133,15 +176,32 @@ def fit_photo(alpha: np.ndarray, sil: np.ndarray) -> Tuple[float, np.ndarray]:
     """Best uniform scale and shift of the photo's coverage (H x W, 0..1) onto a silhouette (bool):
     from the two bounding boxes, then the best overlap within scale +-8 % and shift +-4 %, then a
     finer pass. Returns the overlap (intersection over union) and the 2x3 photo-to-view matrix."""
+    import cv2
+
     size = sil.shape[0]
     scale0, cp, cv = _bbox_fit(alpha, sil)
-    best = (_overlap(alpha, sil, _photo_to_view(scale0, cp[0], cp[1], cv[0], cv[1])), scale0, 0.0, 0.0)
-    for span_s, span_t, steps in ((0.08, 0.04 * size, 4), (0.02, 0.008 * size, 2)):
+    # Hundreds of small shifts are tried: whole numbers, and half the size in the first pass.
+    photo, model = (np.clip(alpha, 0, 1) * 255).astype(np.uint8), sil.astype(np.uint8) * 255
+    halves = [cv2.resize(x, (x.shape[1] // 2, x.shape[0] // 2), interpolation=cv2.INTER_AREA) for x in (photo, model)]
+
+    def overlap(shrunk: bool, s: float, dy: float, dx: float) -> float:
+        a, b = halves if shrunk else (photo, model)
+        b = cv2.threshold(b, 127, 255, cv2.THRESH_BINARY)[1]
+        m = _photo_to_view(s, cp[0], cp[1], cv[0] + dy, cv[1] + dx)
+        if shrunk:  # pixel centres: x_half = (x - 0.5) / 2
+            m[:, 2] = (m[:, 2] + 0.5 * m[:, :2].sum(1) - 0.5) / 2
+        a = cv2.threshold(cv2.warpAffine(a, m, (b.shape[1], b.shape[0]), flags=cv2.INTER_LINEAR), 127, 255, cv2.THRESH_BINARY)[1]
+        union = cv2.countNonZero(cv2.bitwise_or(a, b))
+        return cv2.countNonZero(cv2.bitwise_and(a, b)) / union if union else 0.0
+
+    best = (0.0, scale0, 0.0, 0.0)
+    for span_s, span_t, steps, shrunk in ((0.08, 0.04 * size, 4, True), (0.02, 0.008 * size, 2, False)):
         _, s_c, dy_c, dx_c = best
+        best = (overlap(shrunk, s_c, dy_c, dx_c), s_c, dy_c, dx_c)
         for s in np.linspace(s_c * (1 - span_s), s_c * (1 + span_s), 2 * steps + 1):
             for dy in np.linspace(dy_c - span_t, dy_c + span_t, 2 * steps + 1):
                 for dx in np.linspace(dx_c - span_t, dx_c + span_t, 2 * steps + 1):
-                    o = _overlap(alpha, sil, _photo_to_view(s, cp[0], cp[1], cv[0] + dy, cv[1] + dx))
+                    o = overlap(shrunk, s, dy, dx)
                     if o > best[0]:
                         best = (o, s, dy, dx)
     iou, s, dy, dx = best
@@ -212,7 +272,7 @@ def photo_likeness(rgba: np.ndarray, m: np.ndarray, reference: np.ndarray) -> fl
 
 
 def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
-                    texture=None) -> Tuple[float, float, float, np.ndarray, float]:
+                    texture=None) -> Tuple[float, float, float, np.ndarray, float, float]:
     """The camera (elevation, azimuth) from which the model looks like the photo.
 
     Every SEARCH_AZIM_STEP degrees at each SEARCH_ELEVS height with a quick box fit of the outline;
@@ -220,38 +280,49 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
     colour (an outline cannot tell a symmetric creature's front-left from its back-left). The best
     views and their front/back and mirror twins get a full outline fit, the colours decide among
     those whose outline fits well enough to place the photo (MIN_OVERLAP_COLOR), and 5-degree steps
-    refine around the winner. Returns elev, azim, overlap, the
-    photo-to-view matrix (at FIT size, for the full-size photo) and the likeness (photo_likeness;
-    1.0 without a texture)."""
+    refine around the winner, together with the perspective: drawings of creatures often have a big near
+    foot and a small far one, which a flat view of the model cannot line up with. Returns elev, azim,
+    overlap, the photo-to-view matrix (at FIT size, for the full-size photo), the likeness
+    (photo_likeness; 1.0 without a texture) and the lens (_camera; 0 = flat)."""
     alpha, k = _photo_alpha(rgba)
     if (alpha > 0.5).sum() < 16:
-        return 0.0, 0.0, 0.0, np.eye(3)[:2], 0.0
+        return 0.0, 0.0, 0.0, np.eye(3)[:2], 0.0, 0.0
     to_full = np.array([[k, 0, 0], [0, k, 0], [0, 0, 1]])
-    fits: Dict[Tuple[float, float], Tuple[float, np.ndarray]] = {}
-    likes: Dict[Tuple[float, float], float] = {}
-    refs: Dict[Tuple[float, float], np.ndarray] = {}
+    View = Tuple[float, float, float]
+    fits: Dict[View, Tuple[float, np.ndarray]] = {}
+    likes: Dict[View, float] = {}
+    refs: Dict[View, np.ndarray] = {}
 
     def wrap(a: float) -> float:
         return float((a + 180) % 360 - 180)
 
-    def reference(key: Tuple[float, float]) -> np.ndarray:
+    def view(elev: float, azim: float, lens: float = 0.0) -> View:
+        return float(elev), wrap(azim), round(float(lens), 2)
+
+    def reference(key: View) -> np.ndarray:
         if key not in refs:
-            refs[key] = render_texture(render, texture, key[0], key[1], FIT)
+            refs[key] = render_texture(render, texture, key[0], key[1], FIT, key[2])
         return refs[key]
 
-    def full(elev: float, azim: float) -> Tuple[float, np.ndarray]:
-        key = (float(elev), wrap(azim))
+    def full(key: View) -> Tuple[float, np.ndarray]:
         if key not in fits:
-            fits[key] = fit_photo(alpha, silhouette(render, key[0], key[1], FIT))
+            fits[key] = fit_photo(alpha, silhouette(render, key[0], key[1], FIT, key[2]))
         return fits[key]
 
-    def like(elev: float, azim: float) -> float:
-        key = (float(elev), wrap(azim))
+    def like(key: View) -> float:
         if texture is None:
             return 1.0
         if key not in likes:
-            likes[key] = photo_likeness(rgba, full(*key)[1] @ to_full, reference(key))
+            likes[key] = photo_likeness(rgba, full(key)[1] @ to_full, reference(key))
         return likes[key]
+
+    def score(key: View) -> float:
+        iou = full(key)[0]
+        if texture is None:
+            return iou - LENS_COST * key[2]
+        if iou < MIN_OVERLAP_COLOR:  # not good enough to place the photo
+            return iou - 1
+        return like(key) + 0.25 * iou - LENS_COST * key[2]  # mostly the colours decide
 
     # 1. Every view, with a quick box fit of the outline; with a texture the colours are compared
     #    too, so the right side wins even where another view's outline happens to fit better (the
@@ -259,41 +330,45 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
     quick: List[Tuple[float, float, float]] = []
     for elev in SEARCH_ELEVS:
         for azim in range(-180, 180, SEARCH_AZIM_STEP):
-            key = (float(elev), float(azim))
+            key = view(elev, azim)
             sil = silhouette(render, elev, azim, FIT)
             if sil.sum() < 16:
                 continue
             s, cp, cv = _bbox_fit(alpha, sil)
             m = _photo_to_view(s, cp[0], cp[1], cv[0], cv[1])
             iou = _overlap(alpha, sil, m)
-            score = iou
+            rank = iou
             if texture is not None and iou >= QUICK_MIN_OVERLAP:
-                score = photo_likeness(rgba, m @ to_full, reference(key)) + 0.25 * iou
-            quick.append((score, elev, azim))
+                rank = photo_likeness(rgba, m @ to_full, reference(key)) + 0.25 * iou
+            quick.append((rank, elev, azim))
     quick.sort(reverse=True)
     # 2. Full outline fit for the best and for their front/back and mirror twins.
     for _, elev, azim in quick[:6]:
         for a in (azim, 180 - azim, -azim, azim + 180):
-            full(elev, a)
-
-    def score(key: Tuple[float, float]) -> float:
-        iou = fits[key][0]
-        if texture is None:
-            return iou
-        # Outline good enough to place the photo; then mostly the colours decide.
-        return -1.0 if iou < MIN_OVERLAP_COLOR else like(*key) + 0.25 * iou
-
-    e0, a0 = max(list(fits), key=score)
-    for de in (-5, 0, 5):
-        for da in (-5, 0, 5):
-            full(e0 + de, a0 + da)
-    near = [key for key in fits if abs(key[0] - e0) <= 5 and abs(wrap(key[1] - a0)) <= 5]
-    elev, azim = max(near, key=score)
-    iou, m = fits[(elev, azim)]
-    likeness = like(elev, azim)
-    log(f"photo camera: elevation {elev:g}, azimuth {azim:g} (outline overlap {iou:.2f}, colour match "
+            full(view(elev, a))
+    # 3. Perspective: the most promising views again with nearer cameras, then steps around the best.
+    for key in sorted(fits, key=score, reverse=True)[:4]:
+        for lens in LENSES:
+            full(view(key[0], key[1], lens))
+    best = max(fits, key=score)
+    for _ in range(4):
+        e, a, z = best
+        for de in (-5, 0, 5):
+            for da in (-5, 0, 5):
+                for dz in (-LENS_STEP, 0, LENS_STEP):
+                    if abs(e + de) <= 45 and 0 <= round(z + dz, 2) <= MAX_LENS:
+                        full(view(e + de, a + da, z + dz))
+        near = [k for k in fits if abs(k[0] - e) <= 5 and abs(wrap(k[1] - a)) <= 5]
+        step = max(near, key=score)
+        if step == best:
+            break
+        best = step
+    elev, azim, lens = best
+    iou, m = fits[best]
+    likeness = like(best)
+    log(f"photo camera: elevation {elev:g}, azimuth {azim:g}, perspective {lens:g} (outline overlap {iou:.2f}, colour match "
         f"{likeness:.2f}" + ("" if texture is not None else ", no texture to compare") + ")")
-    return elev, azim, iou, m @ to_full, likeness
+    return elev, azim, iou, m @ to_full, likeness, lens
 
 
 def refine_with_flow(rgb: np.ndarray, cover: np.ndarray, reference: np.ndarray,
@@ -429,8 +504,9 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
     info: Dict[str, Any] = {}
     res = render.default_resolution[0]
     original = generated
-    p_elev, p_azim, iou, m, likeness = find_photo_view(render, photo_rgba, log, texture=generated)
-    info.update(overlap=round(iou, 3), elevation=p_elev, azimuth=p_azim, likeness=round(likeness, 3))
+    p_elev, p_azim, iou, m, likeness, lens = find_photo_view(render, photo_rgba, log, texture=generated)
+    info.update(overlap=round(iou, 3), elevation=p_elev, azimuth=p_azim, likeness=round(likeness, 3),
+                perspective=lens)
 
     def unused(why: str):
         info["used"] = "no"
@@ -451,7 +527,7 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
     edge[..., 3] = cv2.erode(edge[..., 3], np.ones((trim, trim), np.uint8))
     rgb, cover = warp_photo(edge, m, FIT, res)
 
-    reference = render_texture(render, generated, p_elev, p_azim, res)
+    reference = render_texture(render, generated, p_elev, p_azim, res, lens)
     rgb, cover, shift = refine_with_flow(rgb, cover, reference)
     info["flow_px"] = round(shift, 2)
 
@@ -459,8 +535,8 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
     erode = max(3, res // 170) | 1
     cover = cv2.erode((cover > 0.5).astype(np.float32), np.ones((erode, erode), np.uint8))
     cover = cv2.GaussianBlur(cover, (erode, erode), 0)
-    photo_tex, photo_cos, _ = render.back_project(rgb, p_elev, p_azim)
-    photo_cover, _, _ = render.back_project(cover[..., None], p_elev, p_azim)
+    photo_tex, photo_cos, _ = back_project(render, rgb, p_elev, p_azim, lens)
+    photo_cover, _, _ = back_project(render, cover[..., None], p_elev, p_azim, lens)
     # Full weight where the surface faces the camera, none from PHOTO_FADE[0] (about 60 degrees) on:
     # at grazing angles one photo pixel covers a long strip of surface and smears.
     facing = torch.clamp((photo_cos - PHOTO_FADE[0]) / (PHOTO_FADE[1] - PHOTO_FADE[0]), 0, 1)
@@ -501,7 +577,7 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
             generated = generated.clone()
             generated[painted] = torch.tensor(colors, dtype=generated.dtype, device=generated.device)
     # Where the shape does not match the photo, keep the (colour-matched) model's own colours.
-    matched = render_texture(render, generated, p_elev, p_azim, res)
+    matched = render_texture(render, generated, p_elev, p_azim, res, lens)
     sigma = res / 160
     d_e = np.linalg.norm(_lab(cv2.GaussianBlur(rgb, (0, 0), sigma)) - _lab(cv2.GaussianBlur(matched, (0, 0), sigma)), axis=1)
     agree = np.clip(1 - (d_e.reshape(res, res) - AGREE_DE[0]) / (AGREE_DE[1] - AGREE_DE[0]), 0, 1).astype(np.float32)
@@ -515,7 +591,7 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
             f"colour error {info.get('color_error_before', 0):.3f} -> {info.get('color_error_after', 0):.3f}")
         return generated, weight_sum > 1e-8, info
 
-    photo_agree, _, _ = render.back_project((cover * agree)[..., None], p_elev, p_azim)
+    photo_agree, _, _ = back_project(render, (cover * agree)[..., None], p_elev, p_azim, lens)
     photo_w = PHOTO_WEIGHT * facing ** 2 * torch.clamp(photo_agree, 0, 1) ** 2
     info["used"] = "projected"
     log(f"photo projected: overlap {iou:.2f}, agrees with the model on {info['agreement']:.0%} of it, colour error "
@@ -545,7 +621,9 @@ MIRROR_NORMAL = 0.5           # the mirrored surface must face the same way (dot
 
 # Both halves alike (match_halves).
 MATCH_MIN_TURN = 8.0      # degrees between the photo's direction and the mirror plane; below, it shows both sides alike
-MATCH_MIN_SYMMETRIC = 0.45  # share of the surface that must be mirror-symmetric (checked again texel by texel)
+# Share of the surface that must be mirror-symmetric. On a body in a lopsided pose the plane misses
+# the middle of the face; the app clones a side after straightening the pose (src/core/pose/cloneSide.ts).
+MATCH_MIN_SYMMETRIC = 0.55
 MATCH_REACH = 0.03        # a mirrored point may be this far off the surface (share of the model's size)
 MATCH_RIM_NORMAL = -0.3   # as MIRROR_NORMAL, for the rims of raised patches
 MATCH_AREA = 0.05         # radius of the area around a point that must be alike too (share of the size)
@@ -592,7 +670,7 @@ def find_mirror_plane(points: np.ndarray, seed: int = 0) -> Tuple[np.ndarray, fl
 
 
 def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
-                       log: Log = lambda _: None) -> Tuple["object", "object", Dict[str, Any]]:
+                       log: Log = lambda _: None, lens: float = 0.0) -> Tuple["object", "object", Dict[str, Any]]:
     """Paints the texels the photo camera does not see with the colours of their mirror image on the
     side it does see, where the model is mirror-symmetric (a leg in another pose keeps its own).
     `texture` T x T x 3 and `mask` T x T x 1 (painted texels) as bake() returns them."""
@@ -611,7 +689,7 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
     nrm = _texel_features(render, normals)
     # Projected at the texture's size, so every texel the camera sees gets a value.
     res = max(render.default_resolution[0], int(texture.shape[0]))
-    _, cos, _ = render.back_project(np.ones((res, res, 1), np.float32), p_elev, p_azim)
+    _, cos, _ = back_project(render, np.ones((res, res, 1), np.float32), p_elev, p_azim, lens)
     # Close pinholes the projection leaves (a texel between two picture pixels).
     square = torch.nn.functional.max_pool2d(torch.clamp(cos[..., 0], 0, 1)[None, None], 3, 1, 1)[0, 0]
     seen = torch.clamp((square - MIRROR_SEEN[0]) / (MIRROR_SEEN[1] - MIRROR_SEEN[0]), 0, 1)
@@ -684,7 +762,7 @@ def mirror_hidden_side(render, texture, mask, p_elev: float, p_azim: float,
 
 
 def match_halves(render, texture, mask, p_elev: float, p_azim: float,
-                 log: Log = lambda _: None) -> Tuple["object", "object", Dict[str, Any]]:
+                 log: Log = lambda _: None, lens: float = 0.0) -> Tuple["object", "object", Dict[str, Any]]:
     """Gives both halves of a mirror-symmetric creature the same markings: everything on the half
     the photo sees at a slant (the far eye of a three-quarter photo is squeezed, cut off or guessed)
     is replaced by the mirror image of the half the photo sees best. Whole halves up to the mirror
@@ -717,7 +795,7 @@ def match_halves(render, texture, mask, p_elev: float, p_azim: float,
 
     # The half the photo sees best: where the surface it sees faces it most squarely.
     res = max(render.default_resolution[0], int(texture.shape[0]))
-    _, cos, _ = render.back_project(np.ones((res, res, 1), np.float32), p_elev, p_azim)
+    _, cos, _ = back_project(render, np.ones((res, res, 1), np.float32), p_elev, p_azim, lens)
     square = np.clip(cos[..., 0].cpu().numpy()[cov], 0, 1)
     side = P @ normal.astype(np.float32) - offset
     seen = square > 0.2
@@ -813,11 +891,11 @@ def match_halves(render, texture, mask, p_elev: float, p_azim: float,
 
 
 def mirror_sides(render, texture, mask, p_elev: float, p_azim: float,
-                 log: Log = lambda _: None) -> Tuple["object", "object", Dict[str, Any]]:
+                 log: Log = lambda _: None, lens: float = 0.0) -> Tuple["object", "object", Dict[str, Any]]:
     """Both halves alike (match_halves), then what is still hidden from its mirror image
     (mirror_hidden_side), which also reaches parts of the half the photo sees best."""
-    texture, mask, info = match_halves(render, texture, mask, p_elev, p_azim, log)
-    texture, mask, hidden = mirror_hidden_side(render, texture, mask, p_elev, p_azim, log)
+    texture, mask, info = match_halves(render, texture, mask, p_elev, p_azim, log, lens)
+    texture, mask, hidden = mirror_hidden_side(render, texture, mask, p_elev, p_azim, log, lens)
     return texture, mask, {**info, **hidden}
 
 

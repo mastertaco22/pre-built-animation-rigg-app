@@ -1,5 +1,5 @@
 import {
-  ACESFilmicToneMapping, AmbientLight, BufferAttribute, AnimationMixer, Box3, Color, DirectionalLight, Float32BufferAttribute,
+  NeutralToneMapping, AmbientLight, BufferAttribute, AnimationMixer, Box3, Color, DirectionalLight, Float32BufferAttribute,
   GridHelper, Group, HemisphereLight, LoopOnce, LoopRepeat, MOUSE, Mesh, MeshBasicMaterial, MeshStandardMaterial,
   PCFSoftShadowMap, PerspectiveCamera, Plane, Quaternion, Raycaster, Scene, ShadowMaterial, PlaneGeometry, SRGBColorSpace,
   Vector2, Vector3, WebGLRenderer, type AnimationAction, type AnimationClip, type Bone, type Material, type Object3D, type SkinnedMesh
@@ -76,8 +76,8 @@ export class Studio {
     this.renderer = new WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: true })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     this.renderer.outputColorSpace = SRGBColorSpace
-    this.renderer.toneMapping = ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.05
+    // Keeps the texture's own colours (a film curve bleaches or darkens them).
+    this.renderer.toneMapping = NeutralToneMapping
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = PCFSoftShadowMap
     this.renderer.setClearColor(new Color('#0f0e17'))
@@ -91,9 +91,9 @@ export class Studio {
     this.controls.screenSpacePanning = true
     this.controls.addEventListener('change', () => { this.dirty = true })
 
-    this.scene.add(new HemisphereLight(0xcfd8ff, 0x2a2140, 1.2))
+    this.scene.add(new HemisphereLight(0xe8ecff, 0x5a5268, 1.3))
     this.scene.add(new AmbientLight(0xffffff, 0.25))
-    this.keyLight = new DirectionalLight(0xffffff, 2.2)
+    this.keyLight = new DirectionalLight(0xffffff, 1.9)
     this.keyLight.position.set(3, 6, 4)
     this.keyLight.castShadow = true
     this.keyLight.shadow.mapSize.set(2048, 2048)
@@ -166,7 +166,7 @@ export class Studio {
     this.setSceneSize(Math.max(size.x, size.y, size.z), new Vector3(0, size.y / 2, 0))
     this.showStatic([], null)
     // Light from the viewer's side and no shadows on the model itself, so that no part is too dark to check.
-    this.viewLight.intensity = 1.1
+    this.viewLight.intensity = 0.7
     // The meshes stay inside the file's own nodes (adding them to the scene directly would take them out).
     this.staticMeshes = meshes
     this.displayGroup.add(holder)
