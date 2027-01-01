@@ -243,7 +243,7 @@ try {
   cp.on('pageerror', e => errors.push(e.message))
   await cp.addInitScript(() => {
     localStorage.setItem('car.hunyuanLicenseAccepted', '1')
-    const status = { platform: 'win32', installed: true, installing: false, modelsPresent: true, gpu: { ok: true, reason: '', gpu: null }, ramGB: 16, freeGB: 100, sizesGB: { packages: 6, models: 9 }, nativeAvailable: true, engineDir: '', versions: { torch: '', hunyuan3d: '' } }
+    const status = { platform: 'win32', installed: true, installing: false, modelsPresent: true, gpu: { ok: true, reason: '', gpu: null }, ramGB: 16, freeGB: 100, viewsPresent: false, sizesGB: { packages: 6, models: 9, views: 5 }, nativeAvailable: true, engineDir: '', versions: { torch: '', hunyuan3d: '' } }
     const bend = async () => {
       const u = new Uint8Array(await (await fetch('/samples/human.glb')).arrayBuffer())
       const dv = new DataView(u.buffer); const n = dv.getUint32(12, true)
@@ -262,13 +262,14 @@ try {
       }
       return u
     }
-    window.saved = []
+    window.saved = []; window.cut = []; window.asked = []
     window.desktop = {
       saveFile: async (name, data) => { window.saved.push(Array.from(data)); return 'C:/' + name },
       engine: {
         status: async () => ({ ok: true, value: status }),
-        cutout: async d => ({ ok: true, value: { png: d, source: d, coverage: 0.3, notes: [] } }),
-        generate: async () => ({ ok: true, value: { glb: await bend(), stats: { vertices: 1, triangles: 1, highTriangles: 1, textured: true, seconds: 1, times: {}, peakMB: null } } }),
+        cutout: async (d, name, keep, up, tidy, view) => { window.cut.push(view); return { ok: true, value: { png: d, source: d, coverage: 0.3, notes: [] } } },
+        downloadModels: async views => { status.viewsPresent = views === true; return { ok: true, value: { ...status } } },
+        generate: async o => window.asked.push(o) && ({ ok: true, value: { glb: await bend(), stats: { vertices: 1, triangles: 1, highTriangles: 1, textured: true, seconds: 1, times: {}, peakMB: null } } }),
         onProgress: () => () => {}
       }
     }
@@ -277,7 +278,21 @@ try {
   await cp.click('[data-testid=mode-create]')
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
   await cp.setInputFiles('[data-testid=photo-input]', { name: 'photo.png', mimeType: 'image/png', buffer: png })
+  // Side and back pictures: they need their own model, which is offered once one is added.
+  await cp.waitForSelector('[data-testid=generate]:not([disabled])')
+  for (const v of ['left', 'back', 'right']) {
+    await cp.setInputFiles(`[data-testid=view-input-${v}]`, { name: `${v}.png`, mimeType: 'image/png', buffer: png })
+    await cp.waitForSelector(`[data-testid=view-img-${v}]`)
+  }
+  check(await cp.isDisabled('[data-testid=generate]'), 'side and back pictures wait for their model')
+  await cp.screenshot({ path: join(outDir, '11-views.png') })
+  await cp.click('[data-testid=download-views]')
+  await cp.waitForSelector('[data-testid=views-missing]', { state: 'detached' })
+  await cp.click('[data-testid=view-remove-right]')
+  await cp.waitForSelector('[data-testid=view-img-right]', { state: 'detached' })
   await cp.click('[data-testid=generate]:not([disabled])')
+  const asked = await cp.evaluate(() => ({ views: window.asked[0].views, cut: window.cut }))
+  check(asked.views.join() === 'left,back' && asked.cut.join() === ',left,back,right', `the model is made from the photo and the pictures that are left (${asked.views.join(', ')})`)
   await cp.waitForSelector('[data-testid=create-result]', { timeout: 60000 })
   const poseLine = await cp.textContent('[data-testid=create-pose]')
   check(/^symmetrical/.test(poseLine ?? ''), `created model is put in a symmetrical pose (${poseLine})`)

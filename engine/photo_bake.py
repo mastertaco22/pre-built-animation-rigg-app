@@ -84,6 +84,9 @@ LENS_COST = 0.02
 # Entry of bake()'s info with how much of each texel comes from the photo (T x T x 1 torch, 0..1), for
 # clean_texture. Not a number: take it out before the info is passed on.
 PHOTO_SHARE = "_photo_share"
+# A side or back picture is looked for this many degrees around where it should be (the shape can be
+# turned a little: its front picture was not taken exactly from the front).
+AROUND = 40.0
 
 Log = Callable[[str], None]
 
@@ -272,7 +275,7 @@ def photo_likeness(rgba: np.ndarray, m: np.ndarray, reference: np.ndarray) -> fl
 
 
 def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
-                    texture=None) -> Tuple[float, float, float, np.ndarray, float, float]:
+                    texture=None, around: Optional[float] = None) -> Tuple[float, float, float, np.ndarray, float, float]:
     """The camera (elevation, azimuth) from which the model looks like the photo.
 
     Every SEARCH_AZIM_STEP degrees at each SEARCH_ELEVS height with a quick box fit of the outline;
@@ -281,7 +284,9 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
     views and their front/back and mirror twins get a full outline fit, the colours decide among
     those whose outline fits well enough to place the photo (MIN_OVERLAP_COLOR), and 5-degree steps
     refine around the winner, together with the perspective: drawings of creatures often have a big near
-    foot and a small far one, which a flat view of the model cannot line up with. Returns elev, azim,
+    foot and a small far one, which a flat view of the model cannot line up with.
+    `around`: the azimuth is roughly known (a side or back picture); only views within AROUND degrees of
+    it count, twins do not. Returns elev, azim,
     overlap, the photo-to-view matrix (at FIT size, for the full-size photo), the likeness
     (photo_likeness; 1.0 without a texture) and the lens (_camera; 0 = flat)."""
     alpha, k = _photo_alpha(rgba)
@@ -295,6 +300,9 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
 
     def wrap(a: float) -> float:
         return float((a + 180) % 360 - 180)
+
+    def near_enough(azim: float) -> bool:
+        return around is None or abs(wrap(azim - around)) <= AROUND
 
     def view(elev: float, azim: float, lens: float = 0.0) -> View:
         return float(elev), wrap(azim), round(float(lens), 2)
@@ -322,6 +330,8 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
             return iou - LENS_COST * key[2]
         if iou < MIN_OVERLAP_COLOR:  # not good enough to place the photo
             return iou - 1
+        if around is not None:  # the side is known, and the generated colours there are only a guess
+            return iou + 0.25 * like(key) - LENS_COST * key[2]
         return like(key) + 0.25 * iou - LENS_COST * key[2]  # mostly the colours decide
 
     # 1. Every view, with a quick box fit of the outline; with a texture the colours are compared
@@ -331,6 +341,8 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
     for elev in SEARCH_ELEVS:
         for azim in range(-180, 180, SEARCH_AZIM_STEP):
             key = view(elev, azim)
+            if not near_enough(azim):
+                continue
             sil = silhouette(render, elev, azim, FIT)
             if sil.sum() < 16:
                 continue
@@ -338,14 +350,15 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
             m = _photo_to_view(s, cp[0], cp[1], cv[0], cv[1])
             iou = _overlap(alpha, sil, m)
             rank = iou
-            if texture is not None and iou >= QUICK_MIN_OVERLAP:
+            if texture is not None and around is None and iou >= QUICK_MIN_OVERLAP:
                 rank = photo_likeness(rgba, m @ to_full, reference(key)) + 0.25 * iou
             quick.append((rank, elev, azim))
     quick.sort(reverse=True)
     # 2. Full outline fit for the best and for their front/back and mirror twins.
     for _, elev, azim in quick[:6]:
         for a in (azim, 180 - azim, -azim, azim + 180):
-            full(view(elev, a))
+            if near_enough(a):
+                full(view(elev, a))
     # 3. Perspective: the most promising views again with nearer cameras, then steps around the best.
     for key in sorted(fits, key=score, reverse=True)[:4]:
         for lens in LENSES:
@@ -356,7 +369,7 @@ def find_photo_view(render, rgba: np.ndarray, log: Log = lambda _: None,
         for de in (-5, 0, 5):
             for da in (-5, 0, 5):
                 for dz in (-LENS_STEP, 0, LENS_STEP):
-                    if abs(e + de) <= 45 and 0 <= round(z + dz, 2) <= MAX_LENS:
+                    if abs(e + de) <= 45 and near_enough(a + da) and 0 <= round(z + dz, 2) <= MAX_LENS:
                         full(view(e + de, a + da, z + dz))
         near = [k for k in fits if abs(k[0] - e) <= 5 and abs(wrap(k[1] - a)) <= 5]
         step = max(near, key=score)
@@ -601,6 +614,188 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
     texture = (generated * weight_sum + photo_tex * photo_w) / torch.clamp(total, min=1e-8)
     info[PHOTO_SHARE] = photo_w / torch.clamp(total, min=1e-8)
     return texture, total > 1e-8, info
+
+
+# Side and back pictures (add_views).
+VIEW_MIN_OVERLAP = 0.70     # outline fit below which a picture is not painted on
+VIEW_MIRRORED = 0.45        # what the front photo's mirrored colours count against a picture that really shows the spot
+VIEW_FADE = (0.25, 0.7)     # as PHOTO_FADE, but further round: beside these pictures there are only guesses
+VIEW_SHARPNESS = 6.0        # the picture that sees a spot best wins it; two drawings mixed are a blur
+VIEW_COLOR_TEXELS = 3000    # texels both pictures see well, needed to match their colours
+VIEW_MAX_GAIN = 1.2         # the most a colour channel is brightened (or darkened) for that
+VIEW_DIFFER = 18.0          # colour difference (Lab) from which two pictures show something else at a spot
+VIEW_SAME_MARK = 0.05       # differing patches this close (share of the view) are two places of one marking
+VIEW_STRETCH = 0.08         # a picture is moved at most this far (share of the view) to fit the model
+VIEW_STIFF = (0.04, 0.025, 0.015)  # ... and neighbours within this distance move together, pass by pass
+VIEW_GAP = 0.05             # depth step (share of the picture) around which a picture is not trusted
+
+
+def add_views(render, texture, mask, share, pictures: Dict[str, Tuple[float, np.ndarray]], front: Tuple[float, float, float],
+              log: Log = lambda _: None) -> Tuple["object", "object", "object", List[Dict[str, Any]]]:
+    """Paints the extra pictures on: `pictures` is name -> (azimuth it should have, RGBA). `texture`,
+    `mask`, `share` (T x T x 3, x 1, x 1) come from bake() and mirror_sides(); `front` is the front
+    photo's camera (elevation, azimuth, lens). Unlike the front photo, a picture is not dropped where it
+    disagrees with the generated colours: those are only guesses there, the picture knows better.
+    Returns the new texture, mask and share, and for each picture how it was used."""
+    import cv2
+    import torch
+
+    res = render.default_resolution[0]
+    used: List[Dict[str, Any]] = []
+    _, front_cos, _ = back_project(render, np.ones((res, res, 1), np.float32), *front)
+    sees = torch.clamp((front_cos - PHOTO_FADE[0]) / (PHOTO_FADE[1] - PHOTO_FADE[0]), 0, 1)
+    # How well the pictures painted so far show each spot (0: generated colours only).
+    quality = torch.clamp(share, 0, 1) * (VIEW_MIRRORED + (1 - VIEW_MIRRORED) * sees)
+    photo = quality.clone()  # the front photo's alone: it sets the colours
+    plain = texture          # before any picture: the cameras are found against it
+    for name, (azimuth, rgba) in pictures.items():
+        elev, azim, iou, m, like, lens = find_photo_view(render, rgba, log, texture=plain, around=azimuth)
+        entry: Dict[str, Any] = dict(name=name, overlap=round(iou, 3), elevation=elev, azimuth=azim, likeness=round(like, 3),
+                                     perspective=lens, used=iou >= VIEW_MIN_OVERLAP)
+        used.append(entry)
+        if not entry["used"]:
+            log(f"{name} picture not painted on: outline overlap {iou:.2f} < {VIEW_MIN_OVERLAP}")
+            continue
+        edge = rgba.copy()
+        ys, xs = np.nonzero(edge[..., 3] > 127)
+        trim = max(2, int(EDGE_TRIM * max(np.ptp(ys) + 1, np.ptp(xs) + 1))) | 1
+        edge[..., 3] = cv2.erode(edge[..., 3], np.ones((trim, trim), np.uint8))
+        rgb, cover = warp_photo(edge, m, FIT, res)
+        rgb, cover = _stretch_to_model(render, rgb, cover, texture, quality, (elev, azim, lens))
+        erode = max(3, res // 170) | 1
+        cover = cv2.erode((cover > 0.5).astype(np.float32), np.ones((erode, erode), np.uint8))
+        cover *= ~_near_step(render, elev, azim, res, lens)
+        cover = cv2.GaussianBlur(cover, (erode, erode), 0)
+        tex, cos, _ = back_project(render, rgb, elev, azim, lens)
+        seen, _, _ = back_project(render, cover[..., None], elev, azim, lens)
+        facing = torch.clamp((cos - VIEW_FADE[0]) / (VIEW_FADE[1] - VIEW_FADE[0]), 0, 1)
+        q = facing * torch.clamp(seen, 0, 1)
+        # The front photo sets the colours: a picture in another light is moved to them where both show
+        # the same surface.
+        both = ((q > 0.3) & (photo > 0.3))[..., 0]
+        if int(both.sum()) >= VIEW_COLOR_TEXELS:
+            # Brightness and white balance only, from the middle values: a fitted transform would also wash
+            # out markings that only this picture shows.
+            gain = torch.median(plain[both], dim=0).values.clamp(min=0.02) / torch.median(tex[both], dim=0).values.clamp(min=0.02)
+            gain = gain.clamp(1 / VIEW_MAX_GAIN, VIEW_MAX_GAIN)
+            tex = torch.clamp(tex * gain, 0, 1)
+            rgb = np.clip(rgb * gain.cpu().numpy(), 0, 1)
+            entry["gain"] = [round(float(g), 2) for g in gain]
+        # A marking the pictures put in different places (an eye) comes from one of them, whole.
+        wins, loses = _whose_markings(render, rgb, texture, q, quality, (elev, azim, lens))
+        q, old = q * (1 - loses), quality * (1 - wins)
+        # Otherwise the picture that sees a spot best gets it.
+        w = q ** VIEW_SHARPNESS / torch.clamp(q ** VIEW_SHARPNESS + old ** VIEW_SHARPNESS, min=1e-9)
+        w = w * torch.clamp(q * 2.5, 0, 1)  # where only a little of it reaches, it fades into what is there
+        w = torch.where(mask, w, (w > 0.2).to(w.dtype))  # never mixed with an unpainted spot's black
+        texture = (texture * (1 - w) + tex * w).to(texture.dtype)
+        mask = mask | (w > 0.2)
+        quality = torch.maximum(old, w * q)
+        share = torch.maximum(share, (w * torch.clamp(q * 1.5, 0, 1)).to(share.dtype))
+        entry["texels"] = round(float((w > 0.5).float().mean()), 3)
+        log(f"{name} picture painted on: azimuth {azim:g}, outline overlap {iou:.2f}")
+    return texture, mask, share, used
+
+
+def _stretch_to_model(render, rgb: np.ndarray, cover: np.ndarray, texture, quality,
+                      camera: Tuple[float, float, float]) -> Tuple[np.ndarray, np.ndarray]:
+    """Gently stretches a picture onto the model, where a snout came out longer or a leg stands a little
+    further out. Unlike refine_with_flow, only what is certain pulls: the outline, and what the other
+    pictures already painted (an eye both show). The generated colours in between are only a guess, and
+    follow along; pulling toward them would bend the picture's drawing. The picture is kept as it is when
+    this does not bring the two closer."""
+    import cv2
+
+    res, work = rgb.shape[0], 512
+    small = lambda im: cv2.resize(im.astype(np.float32), (work, work), interpolation=cv2.INTER_AREA)
+    inside = small(silhouette(render, *camera[:2], res, camera[2]))
+    there = small(render_texture(render, texture, *camera[:2], res, camera[2]))
+    trust = small(render_texture(render, quality.float().expand(-1, -1, 3).contiguous(), *camera[:2], res, camera[2])[..., 0])
+    # Both on the same plain background, unlike the creature's mean colour, so that the outlines show.
+    mean = (there * inside[..., None]).sum((0, 1)) / max(1.0, float(inside.sum()))
+    ground = np.where(mean > 0.5, 0.0, 1.0).astype(np.float32)
+    on_ground = lambda im, alpha: im * alpha[..., None] + ground * (1 - alpha[..., None])
+    gray = lambda im: cv2.cvtColor((np.clip(im, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    a = on_ground(there, inside)
+    small_rgb, on = small(rgb), small(cover)
+    edge = cv2.morphologyEx((inside > 0.5).astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((9, 9), np.uint8)).astype(np.float32)
+    ys, xs = np.mgrid[0:work, 0:work].astype(np.float32)
+    pull = lambda im, by: cv2.remap(im, xs + by[..., 0], ys + by[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                                    borderValue=0)
+    sure = np.maximum(trust, edge)[..., None]
+    error = lambda im: float((np.abs(a - im) * sure).sum())
+    total = np.zeros((work, work, 2), np.float32)
+    best = first = error(on_ground(small_rgb, on))
+    # Large parts first, then finer ones; a pass that does not help is not kept.
+    for stiff in VIEW_STIFF:
+        b = on_ground(pull(small_rgb, total), pull(on, total))
+        flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM).calc(gray(a), gray(b), None)
+        weight = np.maximum(trust ** 2, 0.5 * edge) * (np.linalg.norm(flow, axis=-1) < VIEW_STRETCH * work)
+        blur = lambda im: cv2.GaussianBlur(im, (0, 0), stiff * work)
+        step = np.stack([blur(flow[..., i] * weight) for i in (0, 1)], -1) / (blur(weight) + 0.02)[..., None]
+        trial = pull(total, step) + step
+        e = error(on_ground(pull(small_rgb, trial), pull(on, trial)))
+        if e < best:
+            total, best = trial, e
+    if best > 0.97 * first:
+        return rgb, cover
+    total = cv2.resize(total, (res, res), interpolation=cv2.INTER_LINEAR) * (res / work)
+    ys, xs = np.mgrid[0:res, 0:res].astype(np.float32)
+    return pull(rgb.astype(np.float32), total), pull(cover.astype(np.float32), total)
+
+
+def _whose_markings(render, picture: np.ndarray, texture, q, quality, camera: Tuple[float, float, float]):
+    """Two pictures never fit a model to the pixel. Where they meet, an eye can then show up twice, or be
+    cut in half. In the new picture's view, patches where it and what is already painted differ are
+    found, patches close together count as one (both places of the same eye), and each goes as a whole to
+    whichever shows it better. Returns (the new one wins, it loses), T x T x 1 each, 0..1."""
+    import cv2
+    import torch
+
+    res = picture.shape[0]
+    there = render_texture(render, texture, *camera[:2], res, camera[2])
+    q_new = render_texture(render, q.float().expand(-1, -1, 3).contiguous(), *camera[:2], res, camera[2])[..., 0]
+    q_old = render_texture(render, quality.float().expand(-1, -1, 3).contiguous(), *camera[:2], res, camera[2])[..., 0]
+    sigma = res / 256
+    d_e = np.linalg.norm(_lab(cv2.GaussianBlur(picture.astype(np.float32), (0, 0), sigma))
+                         - _lab(cv2.GaussianBlur(there.astype(np.float32), (0, 0), sigma)), axis=1).reshape(res, res)
+    # What is only generated (q_old 0) is a guess: there the picture wins its markings at once.
+    shared = q_new > 0.05
+    differ = (shared & (d_e > VIEW_DIFFER)).astype(np.uint8)
+    differ = cv2.morphologyEx(differ, cv2.MORPH_OPEN, np.ones((max(2, res // 400),) * 2, np.uint8))  # not single lines
+    k = max(3, int(VIEW_SAME_MARK * res)) | 1
+    near = cv2.dilate(differ, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) * ((q_new > 0.01) | (q_old > 0.01))
+    count, label = cv2.connectedComponents(near.astype(np.uint8))
+    on = shared.reshape(-1)
+    new, old = (np.bincount(label.reshape(-1)[on], weights=x.reshape(-1)[on], minlength=count) for x in (q_new, q_old))
+    better = new > old
+    wins = ((label > 0) & better[label]).astype(np.float32)
+    loses = ((label > 0) & ~better[label]).astype(np.float32)
+    out = []
+    for part in (wins, loses):
+        soft = cv2.GaussianBlur(part, (0, 0), res / 400)
+        back, cos, _ = back_project(render, soft[..., None].astype(np.float32), *camera)
+        out.append(torch.clamp(back, 0, 1) * (cos > 0).to(back.dtype))
+    return out
+
+
+def _near_step(render, elev: float, azim: float, res: int, lens: float) -> np.ndarray:
+    """Pixels of a view next to a jump in depth (an arm in front of the body): a small misfit there
+    paints the arm onto the body."""
+    import cv2
+    import torch
+
+    with _camera(render, elev, azim, lens):
+        pos_camera, pos_clip = render.get_pos_from_mvp(elev, azim, None, None)
+    rast, _ = render.raster_rasterize(pos_clip, render.pos_idx, resolution=[res, res])
+    z, _ = render.raster_interpolate(pos_camera.reshape(-1, 4)[:, 2:3].contiguous()[None, ...], rast, render.pos_idx)
+    depth = z.reshape(res, res).cpu().numpy().astype(np.float32)
+    inside = (rast[0, ..., -1] > 0).cpu().numpy()
+    k = np.ones((max(3, res // 128) | 1,) * 2, np.uint8)
+    high = cv2.dilate(np.where(inside, depth, -1e3).astype(np.float32), k)
+    low = cv2.erode(np.where(inside, depth, 1e3).astype(np.float32), k)
+    size = float(np.linalg.norm(np.ptp(render.vtx_pos[:, :3].cpu().numpy(), axis=0)))
+    return inside & (high - low > VIEW_GAP * size) & (high > -1e2) & (low < 1e2)
 
 
 # Mirror (mirror_hidden_side): the side of the model the photo does not show is painted only from

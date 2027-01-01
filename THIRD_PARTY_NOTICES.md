@@ -106,7 +106,7 @@ sources into `%LOCALAPPDATA%\CreatureAutoRigger\engine`. They are not part of th
 
 | Component | Source | License |
 |---|---|---|
-| Hunyuan3D 2.0 code (`hy3dgen`) and models (Hunyuan3D-DiT-v2-mini-Turbo, ShapeVAE mini-Turbo, Hunyuan3D-Delight-v2-0, Hunyuan3D-Paint-v2-0-Turbo) | github.com/Tencent-Hunyuan/Hunyuan3D-2, huggingface.co/tencent | Tencent Hunyuan 3D 2.0 Community License Agreement. Not licensed for use in the European Union, the United Kingdom and South Korea. |
+| Hunyuan3D 2.0 code (`hy3dgen`) and models (Hunyuan3D-DiT-v2-mini-Turbo, ShapeVAE mini-Turbo, Hunyuan3D-Delight-v2-0, Hunyuan3D-Paint-v2-0-Turbo; for side and back pictures Hunyuan3D-DiT-v2-mv-Turbo, ShapeVAE v2-0-Turbo) | github.com/Tencent-Hunyuan/Hunyuan3D-2, huggingface.co/tencent | Tencent Hunyuan 3D 2.0 Community License Agreement. Not licensed for use in the European Union, the United Kingdom and South Korea. |
 | uv | github.com/astral-sh/uv | MIT or Apache-2.0 |
 | CPython 3.11 (python-build-standalone) | via uv | PSF License |
 | PyTorch, torchvision | download.pytorch.org | BSD-3-Clause (the CUDA build includes NVIDIA CUDA runtime libraries under the NVIDIA CUDA EULA) |

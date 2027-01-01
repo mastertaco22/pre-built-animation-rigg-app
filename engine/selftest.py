@@ -468,6 +468,66 @@ def test_photo_detail() -> None:
             check(spread(after, 180) < 2, f"photo detail: a plain creature stays plain ({spread(after, 180):.1f})")
 
 
+def test_views() -> None:
+    """Side and back pictures painted on (photo_bake.add_views): a red animal whose side and back
+    pictures show green and blue markings that the front photo does not show."""
+    import numpy as np
+    import torch
+    import trimesh
+
+    import photo_bake
+    from hunyuan_engine import EXTRA_VIEWS, add_source_to_path
+
+    add_source_to_path()
+    from hy3dgen.texgen.differentiable_renderer.mesh_render import MeshRender
+    from hy3dgen.texgen.utils.uv_warp_utils import mesh_uv_wrap
+
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    # As the shape model saves it: y up, facing +z.
+    parts = [trimesh.creation.box(extents=[0.5, 0.5, 1.2]), trimesh.creation.icosphere(subdivisions=3, radius=0.28)]
+    parts[1].apply_translation([0, 0.35, 0.7])
+    for x in (-0.2, 0.2):
+        for z in (-0.45, 0.45):
+            leg = trimesh.creation.box(extents=[0.14, 0.5, 0.14])
+            leg.apply_translation([x, -0.45, z])
+            parts.append(leg)
+    render = MeshRender(default_resolution=512, texture_size=512, device=dev)
+    render.load_mesh(mesh_uv_wrap(trimesh.util.concatenate(parts)))
+    red = torch.tensor([0.7, 0.2, 0.2], device=dev).expand(512, 512, 3).contiguous()
+
+    def picture(azimuth, stripe):
+        rgba = np.zeros((512, 512, 4), np.uint8)
+        rgba[photo_bake.silhouette(render, 0, azimuth, 512)] = [178, 51, 51, 255]
+        on = rgba[..., 3] > 0
+        ys, _ = np.nonzero(on)
+        y = (np.arange(512)[:, None] - ys.min()) / np.ptp(ys)
+        rgba[on & (y > 0.4) & (y < 0.55), :3] = stripe
+        return rgba
+
+    def colour(texture, azimuth):
+        im = photo_bake.render_texture(render, texture, 0, azimuth, 256)
+        ys, xs = np.nonzero(photo_bake.silhouette(render, 0, azimuth, 256))
+        y, x = ys.min() + 0.47 * np.ptp(ys), (xs.min() + xs.max()) / 2
+        return im[int(y) - 3:int(y) + 4, int(x) - 10:int(x) + 11].mean((0, 1))
+
+    pictures = {"left": (EXTRA_VIEWS["left"], picture(90, [30, 200, 40])), "back": (EXTRA_VIEWS["back"], picture(180, [30, 60, 220]))}
+    share = photo_bake.back_project(render, np.ones((512, 512, 1), np.float32), 0, 0)[0].clamp(0, 1)
+    mask = torch.ones_like(red[..., :1]) > 0
+    texture, mask, share2, used = photo_bake.add_views(render, red, mask, share, pictures, (0.0, 0.0, 0.0))
+    left, back, right, front = (colour(texture, a) for a in (90, 180, -90, 0))
+    check(all(u["used"] for u in used) and abs(used[0]["azimuth"] - 90) <= 5 and abs(abs(used[1]["azimuth"]) - 180) <= 5,
+          f"side and back pictures lined up: {[(u['name'], u['azimuth'], u['overlap']) for u in used]}")
+    check(left[1] > 0.5 > left[0] and back[2] > 0.6 > back[0] and np.abs(front - [0.7, 0.2, 0.2]).max() < 0.03
+          and np.abs(right - [0.7, 0.2, 0.2]).max() < 0.03,
+          f"each picture painted on its own side only (left {left.round(2)}, back {back.round(2)}, right {right.round(2)}, front {front.round(2)})")
+    check(bool((share2 >= share - 1e-5).all()) and float(share2.mean()) > float(share.mean()) + 0.05, "they count as photo for the steps after it")
+    # A picture of something else is not painted on.
+    wrong = np.zeros((512, 512, 4), np.uint8)
+    wrong[240:260, 40:470] = [30, 200, 40, 255]
+    same, _, _, used = photo_bake.add_views(render, red, mask, share, {"back": (180.0, wrong)}, (0.0, 0.0, 0.0))
+    check(not used[0]["used"] and torch.equal(same, red), f"a picture that does not fit is left out (overlap {used[0]['overlap']})")
+
+
 def test_photo_prep() -> None:
     """Photo preparation (photo_prep.py) without downloads: tidy-up, plain-background key, checks,
     and the upscaler's network."""
@@ -635,6 +695,7 @@ def main() -> int:
         guarded(test_low_memory_parts)
         guarded(test_photo_bake)
         guarded(test_photo_detail)
+        guarded(test_views)
         guarded(test_photo_prep)
         if "--offline" not in args:
             guarded(test_cutout, tmp)

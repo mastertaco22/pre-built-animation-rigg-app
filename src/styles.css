@@ -214,6 +214,14 @@ h2, h3 { margin: 0; }
 .photo-drop:hover { border-color: var(--purple); }
 .photo-drop em { color: var(--text-faint); font-style: normal; font-size: 12px; }
 .photo-drop.has { border-style: solid; }
+.photo-drop.small { min-height: 0; width: 100%; aspect-ratio: 1; padding: 4px; background: none; font-size: 22px; }
+.photo-drop.small img { width: 100%; height: 100%; object-fit: contain; border-radius: 6px; }
+.photo-drop.small:disabled { opacity: 0.5; cursor: default; }
+.views { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+.views strong em { color: var(--text-faint); font-style: normal; font-weight: 400; font-size: 12px; }
+.view-slots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.view-slot { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; color: var(--text-dim); text-align: center; }
+.view-actions { display: flex; gap: 8px; }
 .photo-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
 .photo-pair figure { margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .photo-pair img, .photo-pair .ph { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 6px; display: flex; align-items: center; justify-content: center; }

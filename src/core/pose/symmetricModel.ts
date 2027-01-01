@@ -146,7 +146,7 @@ function dropNormals (glb: Uint8Array, meshes: Mesh[]): void {
   }
 }
 
-export async function symmetricModel (glb: Uint8Array, name: string, camera?: [number, number, number], onProgress?: ProgressFn, clone = true): Promise<Posed> {
+export async function symmetricModel (glb: Uint8Array, name: string, camera?: [number, number, number], onProgress?: ProgressFn, clone = true, shown = camera): Promise<Posed> {
   const model = await importModelFromSources([{ name: 'model.glb', data: glb.slice().buffer }])
   const start = initialTransform(model.meshes)
   const found = detectAndOrient(model.meshes, start, true, camera)
@@ -167,7 +167,7 @@ export async function symmetricModel (glb: Uint8Array, name: string, camera?: [n
     await new Promise(resolve => setTimeout(resolve, 0))
     const even = evenShape(sp.straight ?? oriented)
     onProgress?.(0.95, 'Writing the model…')
-    const best = bestSide(model.meshes, even.meshes, camera, UPRIGHT.includes(detection.bodyType))
+    const best = bestSide(model.meshes, even.meshes, shown, UPRIGHT.includes(detection.bodyType))
     dropNormals(glb, even.meshes)
     const out = await withSides({
       plain: await writeModel(even.meshes, name),
@@ -211,7 +211,7 @@ export async function symmetricModel (glb: Uint8Array, name: string, camera?: [n
     const { transform, detection } = forwardYaw === found.transform.forwardYaw ? found : detectAndOrient(model.meshes, { ...start, forwardYaw }, false, camera)
     const base = evenShape(bakeTransform(model.meshes, transform), false)
     const upright = UPRIGHT.includes(detection.bodyType)
-    const best = bestSide(model.meshes, base.meshes, camera, upright)
+    const best = bestSide(model.meshes, base.meshes, shown, upright)
     const cloned = bestClone(base.meshes, order(best), upright, true)
     if (cloned === null) continue
     const cost = cloned.cost + (cloned.side === best ? 0 : OTHER_SIDE) + (i === 0 ? 0 : off % 90 > 1 ? BETWEEN : OTHER_FACING)

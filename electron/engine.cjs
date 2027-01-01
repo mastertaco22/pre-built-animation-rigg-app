@@ -157,6 +157,7 @@ async function status () {
     installed: installedOk(),
     installing: current.installing,
     modelsPresent: installedOk() && modelsPresent(),
+    viewsPresent: installedOk() && plan.viewModelFiles(P(), v).every(f => fs.existsSync(f)),
     engineDir: engineRoot(),
     freeGB: await freeDiskGB(engineRoot()),
     ramGB: Math.round(os.totalmem() / 1073741824 * 10) / 10,
@@ -319,19 +320,20 @@ function register (ipcMain) {
   }
   ipcMain.handle('gen:status', wrap(() => status()))
   ipcMain.handle('gen:install', wrap(() => install()))
-  ipcMain.handle('gen:download-models', wrap(async () => {
+  ipcMain.handle('gen:download-models', wrap(async ({ views }) => {
     current.cancelled = false
-    await ask('download', {}, 'models')
+    await ask('download', views === true ? { views: true } : {}, 'models')
     return await status()
   }))
-  ipcMain.handle('gen:cutout', wrap(async ({ data, name, keepBackground, upscale, tidy }) => {
+  ipcMain.handle('gen:cutout', wrap(async ({ data, name, keepBackground, upscale, tidy, view }) => {
     current.cancelled = false
     const p = P()
     await fsp.mkdir(p.work, { recursive: true })
     const ext = (path.extname(String(name)).toLowerCase().match(/^\.(png|jpe?g|webp|bmp)$/) ?? ['.png'])[0]
-    const input = path.join(p.work, 'photo' + ext)
-    const out = path.join(p.work, 'cutout.png')
-    const sourceOut = path.join(p.work, 'cutout-source.png')
+    const files = plan.cutoutFiles(p, view)
+    const input = files.photo + ext
+    const out = files.cutout
+    const sourceOut = files.source
     await fsp.writeFile(input, Buffer.from(data))
     const r = await ask('cutout', {
       image: input, out, sourceOut, keepBackground: Boolean(keepBackground), upscale: upscale !== false, tidy: tidy !== false
@@ -344,20 +346,22 @@ function register (ipcMain) {
     }
   }))
   // The touch-up brush's result replaces the cut-out the models will see.
-  ipcMain.handle('gen:set-cutout', wrap(async ({ png }) => {
+  ipcMain.handle('gen:set-cutout', wrap(async ({ png, view }) => {
     const bytes = Buffer.from(png)
     if (bytes.length < 8 || bytes.readUInt32BE(0) !== 0x89504e47) throw new EngineError('bad-image', 'The edited picture is not a PNG.')
-    await fsp.writeFile(path.join(P().work, 'cutout.png'), bytes)
+    await fsp.writeFile(plan.cutoutFiles(P(), view).cutout, bytes)
     return true
   }))
-  ipcMain.handle('gen:generate', wrap(async ({ faces, texture, textured, seed, photoMatch, cleanColors, mirrorHidden }) => {
+  ipcMain.handle('gen:generate', wrap(async ({ faces, texture, textured, seed, photoMatch, cleanColors, mirrorHidden, views }) => {
     current.cancelled = false
     const p = P()
-    const cut = path.join(p.work, 'cutout.png')
+    const cut = plan.cutoutFiles(p).cutout
+    const extra = Object.fromEntries((Array.isArray(views) ? views : []).map(v => [v, plan.cutoutFiles(p, v).cutout]))
+    if (Object.values(extra).some(f => !fs.existsSync(f))) throw new EngineError('no-photo', 'A side or back picture is missing. Choose it again.')
     if (!fs.existsSync(cut)) throw new EngineError('no-photo', 'Choose a photo first.')
     const out = path.join(p.work, 'model.glb')
     await fsp.rm(out, { force: true })
-    const stats = await ask('generate', { image: cut, out, faces, texture, textured, seed, photoMatch: photoMatch !== false, cleanColors: cleanColors !== false, mirrorHidden: mirrorHidden !== false }, 'generate')
+    const stats = await ask('generate', { image: cut, out, faces, texture, textured, seed, photoMatch: photoMatch !== false, cleanColors: cleanColors !== false, mirrorHidden: mirrorHidden !== false, views: extra }, 'generate')
     return { glb: new Uint8Array(await fsp.readFile(out)), stats }
   }))
   ipcMain.handle('gen:cancel', wrap(() => {

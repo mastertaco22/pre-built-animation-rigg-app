@@ -13,9 +13,9 @@ contextBridge.exposeInMainWorld('desktop', {
   engine: {
     status: () => ipcRenderer.invoke('gen:status'),
     install: () => ipcRenderer.invoke('gen:install'),
-    downloadModels: () => ipcRenderer.invoke('gen:download-models'),
-    cutout: (data, name, keepBackground, upscale, tidy) => ipcRenderer.invoke('gen:cutout', { data, name, keepBackground, upscale, tidy }),
-    setCutout: png => ipcRenderer.invoke('gen:set-cutout', { png }),
+    downloadModels: views => ipcRenderer.invoke('gen:download-models', { views }),
+    cutout: (data, name, keepBackground, upscale, tidy, view) => ipcRenderer.invoke('gen:cutout', { data, name, keepBackground, upscale, tidy, view }),
+    setCutout: (png, view) => ipcRenderer.invoke('gen:set-cutout', { png, view }),
     generate: options => ipcRenderer.invoke('gen:generate', options),
     cancel: () => ipcRenderer.invoke('gen:cancel'),
     openFolder: () => ipcRenderer.invoke('gen:open-folder'),

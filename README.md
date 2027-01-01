@@ -197,6 +197,21 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    Turn it off for the raw bake. Before that, the six 512-pixel generated views are enlarged with the
    same upscaler as small photos (Real-ESRGAN) instead of being stretched.
 
+**Side and back pictures (optional).** Under the photo, *More views* takes up to three more pictures of the
+same creature: from the side looking left, from behind, and from the side looking right. One is enough.
+
+* The shape is then built from all pictures together by **Hunyuan3D-2mv-Turbo**, Tencent's model for
+  several views, instead of the single-photo model. It is a separate download (about 5 GB, once), offered
+  when you add the first extra picture.
+* Each extra picture is lined up with the model and painted on where it sees the surface best
+  (`photo_bake.add_views`). The front photo keeps its own part and sets the brightness and white balance.
+  A picture whose outline matches the model by less than 70 % is not painted on; the result card says
+  which ones were.
+* With "Both sides the same" on, the side that has its own picture is the one that is cloned.
+* Use the same creature in the same pose in every picture, each taken straight from that side. Pictures
+  that contradict each other (a raised wing in one, a folded one in the other) give a muddled shape. A
+  sheet with several views in one picture must be cut into separate pictures first.
+
 **Tips for good results:** one subject, seen whole, from the front or at a slight angle, sharp and evenly
 lit; a plain background helps the cut-out. If the result has a defect, try another *Variation* number.
 
@@ -209,7 +224,8 @@ lit; a plain background helps the cut-out. If the result has a defect, try anoth
   with flat, even light gives the cleanest texture). The back and underside are invented by the paint
   model and can be blurrier or different from what you expect; they are colour-matched to the photo, and
   its scales, lines and facets are continued over them, but nothing knows what is really there: a large
-  feature (an armour plate, a crystal) that the photo does not show will not appear.
+  feature (an armour plate, a crystal) that the photo does not show will not appear. A back or side
+  picture (*More views*) solves this.
 * Cloning is checked by surface only, for any creature. A very lopsided one (one huge arm, a rider, a
   wing on one side) loses that difference, or comes out uncloned; "Keep both as made" keeps it.
 * Thin parts (fingers, straps, antennae) can merge or break.

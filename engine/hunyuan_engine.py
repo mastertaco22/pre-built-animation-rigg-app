@@ -5,7 +5,8 @@ This wraps Tencent's own code (downloaded at install time, see HY3D_SRC); nothin
 re-implements the models. The steps are the ones of Hunyuan3D-2's gradio_app.py:
 
   1. background removal (rembg)              - hy3dgen.rembg.BackgroundRemover
-  2. shape: Hunyuan3D-DiT-v2-mini-Turbo      - Hunyuan3DDiTFlowMatchingPipeline (+ FlashVDM on GPU)
+  2. shape: Hunyuan3D-DiT-v2-mini-Turbo      - Hunyuan3DDiTFlowMatchingPipeline (+ FlashVDM on GPU);
+     with side or back pictures Hunyuan3D-DiT-v2-mv-Turbo instead, which takes several views
   3. clean-up + low poly: floaters, degenerate faces, quadric reduction to the target face count
   4. texture: Hunyuan3D-Paint-v2-0-Turbo     - Hunyuan3DPaintPipeline (UV unwrap, delight, 6 views), then
      photo_bake.bake: the six views plus the photo itself, colour-matched (see photo_bake.py), then
@@ -39,6 +40,11 @@ SHAPE_VAE_SUB = "hunyuan3d-vae-v2-mini-turbo"
 TEX_REPO = VERSIONS["models"]["texture"]["repo"]
 TEX_SUBS: List[str] = VERSIONS["models"]["texture"]["subfolders"]
 PAINT_SUB = TEX_SUBS[1]
+# The shape model for more than one picture (front, sides, back). Downloaded only when it is wanted.
+VIEWS_REPO = VERSIONS["models"]["shapeViews"]["repo"]
+VIEWS_SUB = VERSIONS["models"]["shapeViews"]["subfolder"]
+VIEWS_VAE_REPO = VERSIONS["models"]["shapeViews"]["vaeRepo"]
+VIEWS_VAE_SUB = VERSIONS["models"]["shapeViews"]["vaeSubfolder"]
 
 # Only the files the pipelines read (the repos also hold the same weights in other formats).
 DOWNLOADS = [
@@ -48,7 +54,17 @@ DOWNLOADS = [
     # holds different weights (checked tensor by tensor), so it is the one left out.
     (TEX_REPO, [f"{TEX_SUBS[0]}/*", f"{PAINT_SUB}/*"], [f"{PAINT_SUB}/unet/diffusion_pytorch_model.safetensors"]),
 ]
+VIEWS_DOWNLOADS = [
+    (VIEWS_REPO, [f"{VIEWS_SUB}/config.yaml", f"{VIEWS_SUB}/model.fp16.safetensors"], []),
+    (VIEWS_VAE_REPO, [f"{VIEWS_VAE_SUB}/config.yaml", f"{VIEWS_VAE_SUB}/model.fp16.safetensors"], []),
+]
 PAINT_UNET_FILE = "diffusion_pytorch_model.bin"
+
+# The extra pictures, by the camera's azimuth around the creature (0 = its front, photo_bake.py's
+# convention). "left" shows the creature's own left side: its nose points left in the picture.
+EXTRA_VIEWS = {"left": 90.0, "back": 180.0, "right": -90.0}
+# Sampling steps. With several pictures, 5 (enough for one photo) leave the surface lumpy.
+SHAPE_STEPS, VIEWS_STEPS = 5, 10
 
 # Below this much graphics memory the texture models are offloaded to system memory.
 OFFLOAD_BELOW_GB = 14.0
@@ -98,7 +114,14 @@ def models_present() -> bool:
     return all(os.path.isfile(p) for p in need)
 
 
-def download_size_mb() -> Optional[int]:
+def views_present() -> bool:
+    """The multi-picture shape model is downloaded."""
+    base = os.environ.get("HY3DGEN_MODELS")
+    return bool(base) and all(os.path.isfile(os.path.join(base, repo, sub, "model.fp16.safetensors"))
+                              for repo, sub in ((VIEWS_REPO, VIEWS_SUB), (VIEWS_VAE_REPO, VIEWS_VAE_SUB)))
+
+
+def download_size_mb(downloads=None) -> Optional[int]:
     """Total size of the files download_models fetches, from the Hugging Face API (None if offline)."""
     import fnmatch
 
@@ -106,7 +129,7 @@ def download_size_mb() -> Optional[int]:
 
     try:
         total = 0
-        for repo, allow, ignore in DOWNLOADS:
+        for repo, allow, ignore in downloads or DOWNLOADS:
             info = HfApi().model_info(repo, files_metadata=True)
             for f in info.siblings:
                 name = f.rfilename
@@ -117,12 +140,13 @@ def download_size_mb() -> Optional[int]:
         return None
 
 
-def download_models(progress: Progress) -> None:
-    """Downloads the model files into HY3DGEN_MODELS/<repo>/<subfolder> (about 17.5 GB, once)."""
+def download_models(progress: Progress, downloads=None) -> None:
+    """Downloads the model files into HY3DGEN_MODELS/<repo>/<subfolder> (about 17.5 GB, once; the
+    multi-picture shape model, VIEWS_DOWNLOADS, about 5 GB)."""
     from huggingface_hub import snapshot_download
 
     base = models_dir()
-    for repo, allow, ignore in DOWNLOADS:
+    for repo, allow, ignore in downloads or DOWNLOADS:
         progress("download", {"message": f"Downloading {repo}…"})
         # Large files over home internet: retry, resuming the partial files (huggingface_hub does that).
         for attempt in range(1, 6):
@@ -356,7 +380,7 @@ def load_module_low_memory(build, ckpt_path: str, prefix: str, strict: bool, dty
     return module.to(device=device, dtype=dtype)
 
 
-def load_shape_pipeline(device: str, dtype):
+def load_shape_pipeline(device: str, dtype, repo: str = SHAPE_REPO, subfolder: str = SHAPE_SUB):
     """Hunyuan3DDiTFlowMatchingPipeline.from_single_file with load_module_low_memory. Tencent's loader
     reads the whole 3.8 GB checkpoint and builds every model in fp32 first (about 11 GB of RAM);
     this one needs about one model part at a time."""
@@ -364,7 +388,7 @@ def load_shape_pipeline(device: str, dtype):
     from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
     from hy3dgen.shapegen.pipelines import instantiate_from_config
 
-    folder = os.path.join(models_dir(), SHAPE_REPO, SHAPE_SUB)
+    folder = os.path.join(models_dir(), repo, subfolder)
     ckpt = os.path.join(folder, "model.fp16.safetensors")
     with open(os.path.join(folder, "config.yaml"), encoding="utf-8") as fh:
         config = yaml.safe_load(fh)
@@ -378,7 +402,7 @@ def load_shape_pipeline(device: str, dtype):
         scheduler=instantiate_from_config(config["scheduler"]),
         image_processor=instantiate_from_config(config["image_processor"]),
         device=device, dtype=dtype,
-        from_pretrained_kwargs=dict(model_path=SHAPE_REPO, subfolder=SHAPE_SUB, use_safetensors=True,
+        from_pretrained_kwargs=dict(model_path=repo, subfolder=subfolder, use_safetensors=True,
                                     variant="fp16", dtype=dtype, device=device))
 
 
@@ -431,6 +455,7 @@ def photo_paint_class():
         use_photo = True  # False: Tencent's bake (the "Match texture to photo" option off)
         clean_colors = True  # photo_bake.clean_texture (the "Clean colours" option)
         mirror_hidden = True  # photo_bake.mirror_sides (the "Mirror the photo's side" option)
+        extra_photos: Dict[str, Any] = {}  # side and back pictures: name (EXTRA_VIEWS) -> RGBA picture
         sharpen_views = None  # makes the six 512 px views 4x bigger (Engine._sharpen_views); None: as they are
 
         @torch.no_grad()
@@ -469,6 +494,14 @@ def photo_paint_class():
                     texture, share = texture[..., :3].contiguous(), texture[..., 3:].contiguous()
                 self.bake_info.update(mirror_info)
                 print(f"[texture] mirroring took {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
+            if self.extra_photos and self.use_photo:
+                t0 = time.time()
+                texture, mask, share, self.bake_info["views"] = photo_bake.add_views(
+                    self.render, texture, mask, torch.zeros_like(texture[..., :1]) if share is None else share,
+                    {n: (EXTRA_VIEWS[n], np.asarray(im.convert("RGBA"))) for n, im in self.extra_photos.items()},
+                    (self.bake_info.get("elevation", 0.0), self.bake_info.get("azimuth", 0.0), self.bake_info.get("perspective", 0.0)),
+                    log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+                print(f"[texture] side and back pictures took {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
             # uv_inpaint flips the renderer's mesh in place when it runs on the CPU: put it back after.
             vtx = self.render.vtx_pos.clone(), self.render.vtx_uv.clone()
@@ -561,6 +594,7 @@ class Engine:
     def __init__(self) -> None:
         add_source_to_path()
         self.shape = None
+        self.shape_views = False  # the loaded shape model is the one for several pictures
         self.paint = None
         self.paint_size = None
         self.rembg = None
@@ -581,7 +615,7 @@ class Engine:
         else:
             reason = "No NVIDIA graphics card with CUDA was found. Hunyuan3D needs one for textures."
         return {**g, "torch": torch.__version__, "torchCuda": torch.version.cuda, "usable": usable,
-                "deviceReason": reason, "modelsPresent": models_present()}
+                "deviceReason": reason, "modelsPresent": models_present(), "viewsPresent": views_present()}
 
     # ----------------------------------------------------------- cut-out
     def cutout(self, image_path: str, out_path: str, keep_background: bool = False, upscale: bool = True,
@@ -692,22 +726,27 @@ class Engine:
         return rgba
 
     # ------------------------------------------------------------ models
-    def _load_shape(self, progress: Progress):
+    def _load_shape(self, progress: Progress, views: bool = False):
+        """The shape model; with `views` the one that takes pictures from several sides. One at a time."""
         import torch
 
         cuda = torch.cuda.is_available()
+        if self.shape is not None and self.shape_views != views:
+            self._park_shape(free=True)
         if self.shape is None:
             need_memory(SHAPE_RAM_GB, "loading the shape model")
             progress("load", {"message": "Loading the shape model…"})
             os.environ.setdefault("HY3DGEN_MODELS", models_dir())
             use_low_memory_vae_loader()
-            pipe = load_shape_pipeline("cuda" if cuda else "cpu", torch.float16 if cuda else torch.float32)
+            pipe = load_shape_pipeline("cuda" if cuda else "cpu", torch.float16 if cuda else torch.float32,
+                                       *((VIEWS_REPO, VIEWS_SUB) if views else (SHAPE_REPO, SHAPE_SUB)))
             # FlashVDM: much faster surface extraction. Its decoder loads in half precision,
             # which the CPU cannot run, so on the CPU it is converted to full precision.
             pipe.enable_flashvdm(mc_algo="mc")
             if not cuda:
                 pipe.vae.to(dtype=torch.float32)
             self.shape = pipe
+            self.shape_views = views
             print(f"[memory] shape model loaded: {memory_text()}", file=sys.stderr, flush=True)
         elif cuda:
             self.shape.to("cuda")
@@ -803,13 +842,20 @@ class Engine:
     # ---------------------------------------------------------- generate
     def generate(self, cutout_path: str, out_path: str, faces: int, texture: int, textured: bool,
                  seed: int, octree: int, progress: Progress, photo_match: bool = True,
-                 clean_colors: bool = True, mirror_hidden: bool = True) -> Dict[str, Any]:
+                 clean_colors: bool = True, mirror_hidden: bool = True,
+                 views: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """`views`: cut-outs of the same creature from other sides, name (EXTRA_VIEWS) -> path."""
         import torch
         from PIL import Image
         from hy3dgen.shapegen import DegenerateFaceRemover, FaceReducer, FloaterRemover
 
         if not models_present():
             raise EngineError("models", "The models are not downloaded yet.")
+        views = views or {}
+        if any(name not in EXTRA_VIEWS for name in views):
+            raise EngineError("args", f"Unknown view; known are {', '.join(EXTRA_VIEWS)}.")
+        if views and not views_present():
+            raise EngineError("views-model", "The model for side and back pictures is not downloaded yet.")
         if texture not in (1024, 2048):
             raise EngineError("args", "Texture size must be 1024 or 2048.")
         if not 500 <= faces <= 200000:
@@ -817,15 +863,16 @@ class Engine:
         if textured and not torch.cuda.is_available():
             raise EngineError("no-gpu", "Texturing needs an NVIDIA graphics card (CUDA).")
         image = Image.open(cutout_path).convert("RGBA")
+        extra = {name: Image.open(path).convert("RGBA") for name, path in views.items()}
         times: Dict[str, float] = {}
         t0 = time.time()
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
         try:
-            pipe = self._load_shape(progress)
-            progress("shape", {"message": "Building the shape…"})
+            pipe = self._load_shape(progress, views=bool(extra))
+            progress("shape", {"message": f"Building the shape from {len(extra) + 1} pictures…" if extra else "Building the shape…"})
             t = time.time()
-            mesh = pipe(image=image, num_inference_steps=5, octree_resolution=octree, num_chunks=20000,
+            mesh = pipe(image={"front": image, **extra} if extra else image, num_inference_steps=VIEWS_STEPS if extra else SHAPE_STEPS, octree_resolution=octree, num_chunks=20000,
                         generator=torch.manual_seed(seed), output_type="trimesh")[0]
             times["shape"] = round(time.time() - t, 1)
             del pipe  # the last reference besides self.shape, so _park_shape(free=True) really frees it
@@ -847,6 +894,7 @@ class Engine:
                 paint.use_photo = photo_match
                 paint.clean_colors = clean_colors
                 paint.mirror_hidden = mirror_hidden
+                paint.extra_photos = extra
                 paint.sharpen_views = self._sharpen_views
                 progress("texture", {"message": "Painting the texture (this is the slow part)…"})
                 t = time.time()

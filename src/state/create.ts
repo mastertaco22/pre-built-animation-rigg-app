@@ -14,10 +14,12 @@ export interface EngineStatus {
   installed: boolean
   installing: boolean
   modelsPresent: boolean
+  /** The shape model for side and back pictures is downloaded. */
+  viewsPresent?: boolean
   engineDir: string
   freeGB: number | null
   ramGB: number
-  sizesGB: { packages: number, models: number }
+  sizesGB: { packages: number, models: number, views?: number }
   nativeAvailable: boolean
   versions: { torch: string, hunyuan3d: string }
 }
@@ -52,10 +54,28 @@ export interface PhotoUse {
   perspective?: number
   /** Share of the model that is mirror-symmetric. */
   symmetric?: number
+  /** The side and back pictures (photo_bake.add_views). */
+  views?: Array<{ name: ViewName, used: boolean, overlap: number, azimuth: number }>
 }
 
-/** One line for the result card: what the texture took from the photo. */
+/** The extra pictures of a creature. Left and right are its own; its left side looks left in the picture. */
+export type ViewName = 'left' | 'back' | 'right'
+export const VIEWS: ReadonlyArray<{ name: ViewName, label: string, hint: string }> = [
+  { name: 'left', label: 'Side, looking left', hint: 'From the side, with its nose pointing to the left of the picture' },
+  { name: 'back', label: 'Back', hint: 'From straight behind' },
+  { name: 'right', label: 'Side, looking right', hint: 'From the side, with its nose pointing to the right of the picture' }
+]
+
+/** One line for the result card: what the texture took from the photo and the side and back pictures. */
 export function describePhotoUse (p: PhotoUse | undefined): string {
+  const names = (used: boolean): string => (p?.views ?? []).filter(v => v.used === used)
+    .map(v => v.name === 'back' ? 'back' : `${v.name} side`).join(', ')
+  const on = names(true); const off = names(false)
+  return describeMainPhoto(p) + (on !== '' ? `; also painted on: ${on}` : '') +
+    (off !== '' ? `; did not fit the shape, so not painted on: ${off}` : '')
+}
+
+function describeMainPhoto (p: PhotoUse | undefined): string {
   const pct = (x: number | undefined): string => `${Math.round((x ?? 0) * 100)} %`
   if (p?.used === undefined) return 'painted from generated views only'
   const fit = `outline match ${pct(p.overlap)}`
@@ -84,10 +104,10 @@ export interface EngineProgress {
 export interface EngineBridge {
   status: () => Promise<EngineResult<EngineStatus>>
   install: () => Promise<EngineResult<EngineStatus>>
-  downloadModels: () => Promise<EngineResult<EngineStatus>>
-  cutout: (data: Uint8Array, name: string, keepBackground: boolean, upscale: boolean, tidy: boolean) => Promise<EngineResult<{ png: Uint8Array, source: Uint8Array, coverage: number, notes: PrepNote[] }>>
-  setCutout: (png: Uint8Array) => Promise<EngineResult<boolean>>
-  generate: (o: { faces: number, texture: number, textured: boolean, seed: number, photoMatch: boolean, cleanColors: boolean, mirrorHidden: boolean }) => Promise<EngineResult<{ glb: Uint8Array, stats: GenerateStats }>>
+  downloadModels: (views?: boolean) => Promise<EngineResult<EngineStatus>>
+  cutout: (data: Uint8Array, name: string, keepBackground: boolean, upscale: boolean, tidy: boolean, view?: ViewName) => Promise<EngineResult<{ png: Uint8Array, source: Uint8Array, coverage: number, notes: PrepNote[] }>>
+  setCutout: (png: Uint8Array, view?: ViewName) => Promise<EngineResult<boolean>>
+  generate: (o: { faces: number, texture: number, textured: boolean, seed: number, photoMatch: boolean, cleanColors: boolean, mirrorHidden: boolean, views: ViewName[] }) => Promise<EngineResult<{ glb: Uint8Array, stats: GenerateStats }>>
   cancel: () => Promise<EngineResult<boolean>>
   openFolder: () => Promise<EngineResult<string>>
   log: () => Promise<EngineResult<string>>
@@ -125,6 +145,15 @@ export interface CreateResult {
 /** The app's tabs. */
 export type AppMode = 'rig' | 'create' | 'view'
 
+/** A prepared side or back picture. */
+export interface ViewPicture {
+  file: { data: Uint8Array, name: string }
+  cutoutUrl: string
+  sourceUrl: string
+  notes: PrepNote[]
+  touchedUp: boolean
+}
+
 interface CreateState {
   mode: AppMode
   status: EngineStatus | null
@@ -140,6 +169,10 @@ interface CreateState {
   prepNotes: PrepNote[]
   /** True once the touch-up brush changed the cut-out. */
   touchedUp: boolean
+  /** Side and back pictures of the same creature (optional). */
+  views: Partial<Record<ViewName, ViewPicture>>
+  /** The view whose picture is being prepared. */
+  preparing: ViewName | null
   keepBackground: boolean
   /** Make small subjects 4x bigger (Real-ESRGAN) before the models see them. */
   upscale: boolean
@@ -174,6 +207,8 @@ export const useCreate = create<CreateState>(() => ({
   sourceUrl: null,
   prepNotes: [],
   touchedUp: false,
+  views: {},
+  preparing: null,
   keepBackground: false,
   upscale: true,
   tidy: true,
@@ -248,6 +283,13 @@ export async function downloadModels (): Promise<void> {
   if (s !== null) { set({ status: s }); toast('success', 'Models downloaded', 'You can create models from photos now.') }
 }
 
+/** Downloads the shape model for side and back pictures. */
+export async function downloadViewModel (): Promise<void> {
+  if (engine === null) return
+  const s = await runBusy('models', () => engine.downloadModels(true))
+  if (s !== null) { set({ status: s }); toast('success', 'Model downloaded', 'Side and back pictures can be used now.') }
+}
+
 export async function cancel (): Promise<void> {
   await engine?.cancel()
 }
@@ -258,6 +300,7 @@ export async function choosePhoto (file: File): Promise<void> {
   if (engine === null) return
   const data = new Uint8Array(await file.arrayBuffer())
   revoke(get().photoUrl); revoke(get().cutoutUrl); revoke(get().sourceUrl)
+  for (const { name } of VIEWS) removeView(name) // another creature
   set({ photoName: file.name, photoUrl: URL.createObjectURL(file), cutoutUrl: null, sourceUrl: null, prepNotes: [], touchedUp: false, result: null })
   await makeCutout(data, file.name)
 }
@@ -279,21 +322,64 @@ async function makeCutout (data: Uint8Array, name: string): Promise<void> {
   }
 }
 
+/** Adds a side or back picture: its background is removed like the photo's. */
+export async function chooseView (view: ViewName, file: File): Promise<void> {
+  if (get().busy !== null) return
+  await prepareView(view, { data: new Uint8Array(await file.arrayBuffer()), name: file.name })
+}
+
+async function prepareView (view: ViewName, file: ViewPicture['file']): Promise<void> {
+  if (engine === null) return
+  const { keepBackground, upscale, tidy } = get()
+  set({ preparing: view })
+  const r = await runBusy('cutout', () => engine.cutout(file.data, file.name, keepBackground, upscale, tidy, view))
+  set({ preparing: null })
+  // A picture that could not be prepared is not used: an older one in the same place would be a surprise.
+  removeView(view)
+  if (r === null) return
+  const url = (png: Uint8Array): string => URL.createObjectURL(new Blob([png as Uint8Array<ArrayBuffer>], { type: 'image/png' }))
+  set({ views: { ...get().views, [view]: { file, cutoutUrl: url(r.png), sourceUrl: url(r.source), notes: r.notes, touchedUp: false } } })
+}
+
+export function removeView (view: ViewName): void {
+  const { [view]: gone, ...views } = get().views
+  if (gone === undefined) return
+  revoke(gone.cutoutUrl); revoke(gone.sourceUrl)
+  set({ views })
+}
+
+/** Prepares every picture again, after a preparation option changed. */
+async function prepareAgain (): Promise<void> {
+  if (lastPhoto !== null) await makeCutout(lastPhoto.data, lastPhoto.name)
+  for (const { name } of VIEWS) {
+    const v = get().views[name]
+    if (v !== undefined) await prepareView(name, v.file)
+  }
+}
+
 export async function setKeepBackground (keep: boolean): Promise<void> {
   set({ keepBackground: keep })
-  if (lastPhoto !== null) await makeCutout(lastPhoto.data, lastPhoto.name)
+  await prepareAgain()
 }
 
 /** Changes a preparation option and prepares the photo again (this drops touch-ups). */
 export async function setPrep (p: Partial<Pick<CreateState, 'upscale' | 'tidy'>>): Promise<void> {
   set(p)
-  if (lastPhoto !== null) await makeCutout(lastPhoto.data, lastPhoto.name)
+  await prepareAgain()
 }
 
 /** Saves the touch-up brush's result as the cut-out the models will see. */
-export async function saveTouchUp (png: Uint8Array): Promise<boolean> {
+export async function saveTouchUp (png: Uint8Array, view?: ViewName): Promise<boolean> {
   if (engine === null) return false
-  const r = await engine.setCutout(png)
+  const r = await engine.setCutout(png, view)
+  if (r.ok && view !== undefined) {
+    const v = get().views[view]
+    if (v === undefined) return true
+    revoke(v.cutoutUrl)
+    const cutoutUrl = URL.createObjectURL(new Blob([png as Uint8Array<ArrayBuffer>], { type: 'image/png' }))
+    set({ views: { ...get().views, [view]: { ...v, cutoutUrl, touchedUp: true } } })
+    return true
+  }
   if (r.ok) {
     revoke(get().cutoutUrl)
     set({ cutoutUrl: URL.createObjectURL(new Blob([png as Uint8Array<ArrayBuffer>], { type: 'image/png' })), touchedUp: true, result: null })
@@ -314,14 +400,15 @@ export async function generate (): Promise<void> {
   if (engine === null || get().cutoutUrl === null) return
   const { faces, texture, textured, photoMatch, cleanColors, mirrorHidden, seed } = get()
   const name = baseName(get().photoName)
+  const views = VIEWS.map(v => v.name).filter(v => get().views[v] !== undefined)
   const r = await runBusy('generate', async () => {
-    const made = await engine.generate({ faces, texture, textured, photoMatch, cleanColors, mirrorHidden, seed })
+    const made = await engine.generate({ faces, texture, textured, photoMatch, cleanColors, mirrorHidden, seed, views })
     if (!made.ok || made.value === undefined) return { ok: false, code: made.code, error: made.error }
     const { glb, stats } = made.value
     const result: CreateResult = { name, original: glb, posed: null, keepPose: false, stats }
     try {
       set({ progress: { message: 'Putting the model in a symmetrical pose…' } })
-      result.posed = await symmetricModel(glb, name, photoCamera(stats.photo), (_f, label) => set({ progress: { message: `Symmetrical pose: ${label}` } }), mirrorHidden)
+      result.posed = await symmetricModel(glb, name, photoCamera(stats.photo), (_f, label) => set({ progress: { message: `Symmetrical pose: ${label}` } }), mirrorHidden, shownFrom(stats.photo))
     } catch (e) {
       // The generated model is still good: keep it, and say so.
       result.poseError = e instanceof Error ? e.message : String(e)
@@ -344,6 +431,20 @@ export function photoCamera (p: PhotoUse | undefined): [number, number, number] 
   const matched = p?.used === 'projected' || p?.used === 'colours'
   const az = (matched ? p?.azimuth ?? 0 : 0) * Math.PI / 180
   return [Math.sin(az), 0, Math.cos(az)]
+}
+
+/**
+ * Where the pictures together show the creature from: the photo's direction, drawn toward a side
+ * that has its own picture. Decides which side is cloned.
+ */
+export function shownFrom (p: PhotoUse | undefined): [number, number, number] {
+  const sum = photoCamera(p)
+  for (const v of p?.views ?? []) {
+    if (!v.used || v.name === 'back') continue
+    sum[0] += Math.sin(v.azimuth * Math.PI / 180); sum[2] += Math.cos(v.azimuth * Math.PI / 180)
+  }
+  const length = Math.hypot(sum[0], sum[2])
+  return length > 1e-3 ? [sum[0] / length, 0, sum[2] / length] : photoCamera(p)
 }
 
 /** The model to rig or save: in the symmetric pose, unless there is none or the user wants the photo's pose. */

@@ -97,6 +97,23 @@ function modelFiles (paths, versions) {
   ]
 }
 
+/** Files of the shape model for side and back pictures (an optional download). Mirrors hunyuan_engine.views_present. */
+function viewModelFiles (paths, versions) {
+  const v = versions.models.shapeViews
+  return [[v.repo, v.subfolder], [v.vaeRepo, v.vaeSubfolder]].map(([repo, sub]) => path.join(paths.models, repo, sub, 'model.fp16.safetensors'))
+}
+
+/** The extra pictures a creature can have: its own left side, its back, its right side. */
+const EXTRA_VIEWS = ['left', 'back', 'right']
+
+/** Cut-out files in the work folder: the main photo's, or an extra picture's. */
+function cutoutFiles (paths, view) {
+  const main = view === undefined || view === null
+  if (!main && !EXTRA_VIEWS.includes(view)) throw new Error(`Unknown view ${String(view)}`)
+  const tag = main ? '' : `-${view}`
+  return { photo: path.join(paths.work, `photo${tag}`), cutout: path.join(paths.work, `cutout${tag}.png`), source: path.join(paths.work, `cutout-source${tag}.png`) }
+}
+
 /** Environment for the engine's Python process. */
 function engineEnv (paths, versions, base = process.env) {
   return {
@@ -114,6 +131,6 @@ function engineEnv (paths, versions, base = process.env) {
 }
 
 /** Approximate sizes for the setup screen (GB). */
-const SIZES = { packages: 6, models: 18 }
+const SIZES = { packages: 6, models: 18, views: 5 }
 
-module.exports = { parseNvidiaSmi, assessGpu, enginePaths, hy3dSourceDir, uvDownload, sourceDownload, modelFiles, engineEnv, SIZES, MIN_VRAM_GB, MIN_DRIVER }
+module.exports = { parseNvidiaSmi, assessGpu, enginePaths, hy3dSourceDir, uvDownload, sourceDownload, modelFiles, viewModelFiles, cutoutFiles, EXTRA_VIEWS, engineEnv, SIZES, MIN_VRAM_GB, MIN_DRIVER }

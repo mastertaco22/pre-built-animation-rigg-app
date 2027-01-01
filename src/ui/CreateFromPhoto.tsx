@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import {
-  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, setSides, shownSize, DETAIL_PRESETS, downloadModels, engine, errorAdvice, formatSeconds, finishedModel, generate, replaceFinished,
+  acceptLicense, cancel, choosePhoto, describePhotoUse, describePose, setKeepPhotoPose, setSides, shownSize, DETAIL_PRESETS, chooseView, downloadModels, downloadViewModel, removeView, VIEWS, type ViewName, engine, errorAdvice, formatSeconds, finishedModel, generate, replaceFinished,
   installEngine, progressText, refreshStatus, rigResult, saveResult, setKeepBackground, setMode, setOptions, setPrep, useCreate
 } from '../state/create'
 import { viewFiles } from '../state/view'
@@ -123,6 +123,9 @@ function Workbench () {
   const input = useRef<HTMLInputElement>(null)
   const working = s.busy !== null
   const [touchUp, setTouchUp] = useState(false)
+  const extra = Object.keys(s.views).length
+  // Side and back pictures need their own shape model.
+  const missing = extra > 0 && s.status?.viewsPresent !== true
 
   return (
     <div className="create-work" data-testid="create-work">
@@ -172,6 +175,7 @@ function Workbench () {
             </p>
           </div>
         )}
+        {s.cutoutUrl !== null && <Views working={working} missing={missing} />}
         <label className="check">
           <input type="checkbox" checked={s.upscale} disabled={working} onChange={e => { void setPrep({ upscale: e.target.checked }) }} data-testid="prep-upscale" />
           Sharpen small pictures (4× bigger with Real-ESRGAN)
@@ -182,7 +186,7 @@ function Workbench () {
         </label>
         <label className="check">
           <input type="checkbox" checked={s.keepBackground} disabled={working} onChange={e => { void setKeepBackground(e.target.checked) }} />
-          My picture already has a transparent background
+          My pictures already have a transparent background
         </label>
         {touchUp && <TouchUp onClose={() => setTouchUp(false)} />}
       </div>
@@ -224,7 +228,8 @@ function Workbench () {
         </label>
         {s.busy === 'generate'
           ? <button className="btn big" onClick={() => { void cancel() }} data-testid="cancel-generate">Cancel</button>
-          : <button className="btn primary big" disabled={working || s.cutoutUrl === null} onClick={() => { void generate() }} data-testid="generate">Create model</button>}
+          : <button className="btn primary big" disabled={working || s.cutoutUrl === null || missing} onClick={() => { void generate() }} data-testid="generate">Create model{extra > 0 ? ` from ${extra + 1} pictures` : ''}</button>}
+        {missing && <p className="warn">Download the model for side and back pictures first (under your photo), or remove those pictures.</p>}
         <Progress />
         <ErrorBox />
         <p className="hint">
@@ -239,6 +244,71 @@ function Workbench () {
           ? <p className="hint">The finished model appears here, in a symmetrical pose. Then rig it or save it.</p>
           : <Result />}
       </div>
+    </div>
+  )
+}
+
+/** The optional side and back pictures. */
+function Views ({ working, missing }: { working: boolean, missing: boolean }): ReactElement {
+  const views = useCreate(s => s.views)
+  const preparing = useCreate(s => s.preparing)
+  const busy = useCreate(s => s.busy)
+  const size = useCreate(s => s.status?.sizesGB.views ?? 5)
+  const [touchUp, setTouchUp] = useState<ViewName | null>(null)
+  const notes = VIEWS.flatMap(v => (views[v.name]?.notes ?? []).filter(n => n.level === 'warn').map(n => `${v.label}: ${n.text}`))
+  return (
+    <div className="views" data-testid="views">
+      <strong>More views <em>(optional, for a more accurate model)</em></strong>
+      <div className="view-slots">
+        {VIEWS.map(v => (
+          <ViewSlot
+            key={v.name} view={v} url={views[v.name]?.cutoutUrl ?? null} busy={preparing === v.name} disabled={working}
+            onTouchUp={() => setTouchUp(v.name)}
+          />
+        ))}
+      </div>
+      {notes.length > 0 && <ul className="prep-notes">{notes.map((n, i) => <li key={i} className="warn">{n}</li>)}</ul>}
+      {missing && (
+        <div className="setup-body" data-testid="views-missing">
+          <p className="hint">Side and back pictures need one more model from Tencent (Hunyuan3D-2mv, about {size} GB, downloaded once).</p>
+          <button className="btn primary" disabled={working} onClick={() => { void downloadViewModel() }} data-testid="download-views">
+            {busy === 'models' ? 'Downloading…' : `Download (${size} GB)`}
+          </button>
+        </div>
+      )}
+      <p className="hint">
+        The same creature in the same pose, from straight behind or straight from the side. One is enough. If all views
+        are on one sheet, cut it into separate pictures first.
+      </p>
+      {touchUp !== null && <TouchUp view={touchUp} onClose={() => setTouchUp(null)} />}
+    </div>
+  )
+}
+
+function ViewSlot ({ view, url, busy, disabled, onTouchUp }: { view: typeof VIEWS[number], url: string | null, busy: boolean, disabled: boolean, onTouchUp: () => void }): ReactElement {
+  const input = useRef<HTMLInputElement>(null)
+  const choose = (f: File | undefined): void => { if (f !== undefined && !disabled) void chooseView(view.name, f) }
+  return (
+    <div className="view-slot">
+      <button
+        className={`photo-drop small ${url !== null ? 'has checker' : ''}`} title={view.hint} disabled={disabled} onClick={() => input.current?.click()}
+        onDragOver={e => { e.preventDefault(); e.stopPropagation() }}
+        onDrop={e => { e.preventDefault(); e.stopPropagation(); choose(e.dataTransfer.files[0]) }}
+        data-testid={`view-${view.name}`}
+      >
+        {busy ? <em>Preparing…</em> : url !== null ? <img src={url} alt={view.label} data-testid={`view-img-${view.name}`} /> : <span>+</span>}
+      </button>
+      <span>{view.label}</span>
+      {url !== null && (
+        <span className="view-actions">
+          <button className="link" disabled={disabled} onClick={onTouchUp}>Touch up</button>
+          <button className="link" disabled={disabled} onClick={() => removeView(view.name)} data-testid={`view-remove-${view.name}`}>Remove</button>
+        </span>
+      )}
+      <input
+        ref={input} type="file" hidden accept=".png,.jpg,.jpeg,.webp,.bmp" data-testid={`view-input-${view.name}`}
+        onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; choose(f) }}
+      />
     </div>
   )
 }

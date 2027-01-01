@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { saveTouchUp, useCreate } from '../state/create'
+import { saveTouchUp, useCreate, type ViewName } from '../state/create'
 import { fillFromSurroundings } from './fill'
 
 type Tool = 'erase' | 'restore' | 'fill'
@@ -19,9 +19,9 @@ function loadImage (url: string): Promise<HTMLImageElement> {
  * stray flame, a piece of another picture), "Restore" paints the original picture back. The faint
  * picture behind shows what was cut away.
  */
-export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
-  const cutoutUrl = useCreate(s => s.cutoutUrl)
-  const sourceUrl = useCreate(s => s.sourceUrl)
+export function TouchUp ({ view, onClose }: { view?: ViewName, onClose: () => void }): ReactElement {
+  const cutoutUrl = useCreate(s => view === undefined ? s.cutoutUrl : s.views[view]?.cutoutUrl ?? null)
+  const sourceUrl = useCreate(s => view === undefined ? s.sourceUrl : s.views[view]?.sourceUrl ?? null)
   const canvas = useRef<HTMLCanvasElement>(null)
   /** Where the Fill brush has painted in the current stroke (filled when the stroke ends). */
   const overlay = useRef<HTMLCanvasElement>(null)
@@ -143,7 +143,7 @@ export function TouchUp ({ onClose }: { onClose: () => void }): ReactElement {
   const save = async (): Promise<void> => {
     setSaving(true)
     const blob = await new Promise<Blob | null>(resolve => canvas.current!.toBlob(resolve, 'image/png'))
-    if (blob !== null && await saveTouchUp(new Uint8Array(await blob.arrayBuffer()))) onClose()
+    if (blob !== null && await saveTouchUp(new Uint8Array(await blob.arrayBuffer()), view)) onClose()
     setSaving(false)
   }
 

@@ -12,6 +12,7 @@
   },
   "models": {
     "shape": { "repo": "tencent/Hunyuan3D-2mini", "subfolder": "hunyuan3d-dit-v2-mini-turbo" },
+    "shapeViews": { "repo": "tencent/Hunyuan3D-2mv", "subfolder": "hunyuan3d-dit-v2-mv-turbo", "vaeRepo": "tencent/Hunyuan3D-2", "vaeSubfolder": "hunyuan3d-vae-v2-0-turbo" },
     "texture": { "repo": "tencent/Hunyuan3D-2", "subfolders": ["hunyuan3d-delight-v2-0", "hunyuan3d-paint-v2-0-turbo"] }
   }
 }

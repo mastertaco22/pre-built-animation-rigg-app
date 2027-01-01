@@ -6,10 +6,12 @@ object per line on stdout. Everything libraries print goes to stderr (the app ke
 
   {"id": 1, "cmd": "info"}
   {"id": 2, "cmd": "download"}                               (models, about 17.5 GB, once)
+  {"id": 2, "cmd": "download", "views": true}                (the shape model for side and back pictures, about 5 GB)
   {"id": 3, "cmd": "cutout", "image": "C:/.../photo.jpg", "out": "C:/.../cutout.png",
    "keepBackground": false}
   {"id": 4, "cmd": "generate", "image": "C:/.../cutout.png", "out": "C:/.../model.glb",
-   "faces": 3400, "texture": 2048, "textured": true, "seed": 1234, "octree": 256}
+   "faces": 3400, "texture": 2048, "textured": true, "seed": 1234, "octree": 256,
+   "views": {"left": "C:/.../view-left.png", "back": "..."}}    (optional: left, back, right)
 
 Replies: {"id": 3, "event": "progress", "stage": "...", "message": "..."} (any number of them),
 then {"id": 3, "ok": true, "result": {...}} or {"id": 3, "ok": false, "code": "...", "error": "..."}.
@@ -50,17 +52,18 @@ def _dir_bytes(path: str) -> int:
 class DownloadWatcher:
     """Reports how much has been written into the models folder while the models download."""
 
-    def __init__(self, cmd_id, total_mb=None) -> None:
+    def __init__(self, cmd_id, total_mb=None, folders=None) -> None:
         self.cmd_id = cmd_id
         self.total_mb = total_mb
         self.stop = threading.Event()
         self.root = os.environ.get("HY3DGEN_MODELS") or os.path.join(os.path.expanduser("~"), ".cache", "hy3dgen")
+        self.folders = [os.path.join(self.root, f) for f in folders] if folders else [self.root]
 
     def run(self) -> None:
         last = -1
         while not self.stop.wait(1.0):
-            now = _dir_bytes(self.root) if os.path.isdir(self.root) else 0
-            # Everything in the models folder counts, so a resumed download continues the bar.
+            now = sum(_dir_bytes(f) for f in self.folders if os.path.isdir(f))
+            # Everything in the models folder(s) counts, so a resumed download continues the bar.
             mb = now // (1024 * 1024)
             if mb != last and mb > 0:
                 last = mb
@@ -69,7 +72,7 @@ class DownloadWatcher:
 
 
 def main() -> None:
-    from hunyuan_engine import Engine, EngineError, download_models, download_size_mb
+    from hunyuan_engine import VIEWS_DOWNLOADS, Engine, EngineError, download_models, download_size_mb
 
     engine = Engine()
     send({"event": "ready", "pid": os.getpid()})
@@ -93,9 +96,12 @@ def main() -> None:
             if cmd == "info":
                 result = engine.info()
             elif cmd == "download":
-                watcher = DownloadWatcher(cmd_id, download_size_mb())
+                wanted = VIEWS_DOWNLOADS if msg.get("views") else None
+                watcher = DownloadWatcher(cmd_id, download_size_mb(wanted), wanted and [
+                    os.path.join(*VIEWS_DOWNLOADS[0][0].split("/")),
+                    os.path.join(*VIEWS_DOWNLOADS[1][0].split("/"), os.path.dirname(VIEWS_DOWNLOADS[1][1][0]))])
                 threading.Thread(target=watcher.run, daemon=True).start()
-                download_models(progress)
+                download_models(progress, wanted)
                 result = engine.info()
             elif cmd == "cutout":
                 result = engine.cutout(msg["image"], msg["out"], bool(msg.get("keepBackground", False)),
@@ -109,7 +115,7 @@ def main() -> None:
                     octree=int(msg.get("octree", 256)), progress=progress,
                     photo_match=bool(msg.get("photoMatch", True)),
                     clean_colors=bool(msg.get("cleanColors", True)),
-                    mirror_hidden=bool(msg.get("mirrorHidden", True)))
+                    mirror_hidden=bool(msg.get("mirrorHidden", True)), views=msg.get("views"))
             elif cmd == "quit":
                 send({"id": cmd_id, "ok": True, "result": None})
                 return

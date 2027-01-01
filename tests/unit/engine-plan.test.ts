@@ -50,6 +50,21 @@ describe('photo-to-3D engine planning', () => {
     expect(versions.torchIndex).toMatch(/cu126$/)
   })
 
+  it('keeps the side and back pictures and their model apart from the photo', () => {
+    const p = plan.enginePaths('/e', 'linux')
+    const all = [undefined, ...plan.EXTRA_VIEWS].map(v => plan.cutoutFiles(p, v).cutout)
+    expect(new Set(all).size).toBe(4)
+    expect(all[0]).toMatch(/cutout\.png$/)
+    expect(() => plan.cutoutFiles(p, '../x')).toThrow()
+    const files = plan.viewModelFiles(p, versions) as string[]
+    expect(files).toHaveLength(2)
+    expect(files[0]).toContain('Hunyuan3D-2mv')
+    for (const f of files) expect(plan.modelFiles(p, versions)).not.toContain(f)
+    // The Python engine knows the same views.
+    const py = readFileSync(new URL('../../engine/hunyuan_engine.py', import.meta.url), 'utf8')
+    for (const v of plan.EXTRA_VIEWS) expect(py).toMatch(new RegExp(`EXTRA_VIEWS = .*"${v}"`))
+  })
+
   it('checks the same model files as the Python engine', () => {
     const py = readFileSync(new URL('../../engine/hunyuan_engine.py', import.meta.url), 'utf8')
     const files = plan.modelFiles(plan.enginePaths('/e', 'linux'), versions) as string[]
