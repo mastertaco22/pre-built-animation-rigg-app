@@ -656,8 +656,35 @@ def add_views(render, texture, mask, share, pictures: Dict[str, Tuple[float, np.
     quality = torch.clamp(share, 0, 1) * (VIEW_MIRRORED + (1 - VIEW_MIRRORED) * sees)
     photo = quality.clone()  # the front photo's alone: it sets the colours
     plain = texture          # before any picture: the cameras are found against it
+    found = {name: find_photo_view(render, rgba, log, texture=plain, around=azimuth) for name, (azimuth, rgba) in pictures.items()}
+
+    def matched(tex, q, against, shown):
+        """What to multiply a picture's colours by, from where `against` shows the same surface; None: too little."""
+        both = ((q > 0.3) & (shown > 0.3))[..., 0]
+        if int(both.sum()) < VIEW_COLOR_TEXELS:
+            return None
+        # Only brightness, and very little tint: front and back share just a slanted rim, where the two
+        # often show different things (skin and shell), and that must not recolour the whole picture.
+        gain = torch.median(against[both], dim=0).values.clamp(min=0.02) / torch.median(tex[both], dim=0).values.clamp(min=0.02)
+        light = gain.median().clamp(1 / VIEW_MAX_GAIN, VIEW_MAX_GAIN)
+        return light * (gain / gain.median()).clamp(1 / VIEW_MAX_TINT, VIEW_MAX_TINT)
+
+    # The back picture shares next to nothing with the front photo, but it does with the side pictures.
+    beside, besides = torch.zeros_like(plain), torch.zeros_like(quality)
+    for name, (azimuth, rgba) in pictures.items() if "back" in pictures else ():
+        elev, azim, iou, m, _, lens = found[name]
+        if name == "back" or iou < VIEW_MIN_OVERLAP:
+            continue
+        rgb, cover = warp_photo(rgba, m, FIT, res)
+        tex, cos, _ = back_project(render, rgb, elev, azim, lens)
+        seen, _, _ = back_project(render, (cover > 0.99).astype(np.float32)[..., None], elev, azim, lens)
+        q = (torch.clamp((cos - VIEW_FADE[0]) / (VIEW_FADE[1] - VIEW_FADE[0]), 0, 1) * torch.clamp(seen, 0, 1)).to(quality.dtype)
+        gain = matched(tex, q, plain, photo)
+        if gain is not None:
+            beside = torch.where(q > besides, torch.clamp(tex * gain, 0, 1).to(beside.dtype), beside)
+            besides = torch.maximum(besides, q)
     for name, (azimuth, rgba) in pictures.items():
-        elev, azim, iou, m, like, lens = find_photo_view(render, rgba, log, texture=plain, around=azimuth)
+        elev, azim, iou, m, like, lens = found[name]
         entry: Dict[str, Any] = dict(name=name, overlap=round(iou, 3), elevation=elev, azimuth=azim, likeness=round(like, 3),
                                      perspective=lens, used=iou >= VIEW_MIN_OVERLAP)
         used.append(entry)
@@ -686,13 +713,10 @@ def add_views(render, texture, mask, share, pictures: Dict[str, Tuple[float, np.
         q = facing * torch.clamp(seen, 0, 1)
         # The front photo sets the colours: a picture in another light is moved to them where both show
         # the same surface.
-        both = ((q > 0.3) & (photo > 0.3))[..., 0]
-        if int(both.sum()) >= VIEW_COLOR_TEXELS:
-            # Only brightness, and very little tint: front and back share just a slanted rim, where the two
-            # often show different things (skin and shell), and that must not recolour the whole picture.
-            gain = torch.median(plain[both], dim=0).values.clamp(min=0.02) / torch.median(tex[both], dim=0).values.clamp(min=0.02)
-            light = gain.median().clamp(1 / VIEW_MAX_GAIN, VIEW_MAX_GAIN)
-            gain = light * (gain / gain.median()).clamp(1 / VIEW_MAX_TINT, VIEW_MAX_TINT)
+        gain = matched(tex, q, plain, photo)
+        if gain is None:
+            gain = matched(tex, q, beside, besides)
+        if gain is not None:
             tex = torch.clamp(tex * gain, 0, 1)
             rgb = np.clip(rgb * gain.cpu().numpy(), 0, 1)
             entry["gain"] = [round(float(g), 2) for g in gain]
