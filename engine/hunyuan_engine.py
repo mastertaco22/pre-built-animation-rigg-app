@@ -461,8 +461,11 @@ def photo_paint_class():
         @torch.no_grad()
         def __call__(self, mesh, image):
             photo = image if isinstance(image, Image.Image) else Image.open(image)
-            prompt = self.recenter_image(photo)
-            prompt = self.models["delight_model"](prompt)
+            # The side and back pictures too, so the generated views follow them instead of guessing.
+            pictures = [photo] + (list(self.extra_photos.values()) if self.use_photo else [])
+            delight = self.models["delight_model"]
+            prompts = [self.recenter_image(p) for p in pictures]
+            prompts = delight.each(prompts) if isinstance(delight, OnDemandModel) else [delight(p) for p in prompts]
             mesh = mesh_uv_wrap(mesh)
             self.render.load_mesh(mesh)
             cfg = self.config
@@ -471,7 +474,17 @@ def photo_paint_class():
             position_maps = self.render_position_multiview(elevs, azims)
             camera_info = [(((azim // 30) + 9) % 12) // {-20: 1, 0: 1, 20: 1, -90: 3, 90: 3}[elev]
                            + {-20: 0, 0: 12, 20: 24, -90: 36, 90: 40}[elev] for azim, elev in zip(azims, elevs)]
-            views = self.models["multiview_model"]([prompt], normal_maps + position_maps, camera_info)
+            try:
+                views = self.models["multiview_model"](prompts, normal_maps + position_maps, camera_info)
+            except torch.cuda.OutOfMemoryError:
+                if len(prompts) == 1:
+                    raise
+                views = None  # retried below, where the failed run's tensors are no longer held
+            if views is None:
+                print("[texture] not enough graphics memory for all pictures: views made from the front photo", file=sys.stderr, flush=True)
+                gc.collect()
+                torch.cuda.empty_cache()
+                views = self.models["multiview_model"](prompts[:1], normal_maps + position_maps, camera_info)
             if self.sharpen_views is not None:
                 views = self.sharpen_views(views)
             views = [v.resize((cfg.render_size, cfg.render_size)) for v in views]
@@ -574,7 +587,14 @@ class OnDemandModel:
     def __init__(self, label: str, gb: float, build, progress: Progress):
         self.label, self.gb, self.build, self.progress = label, gb, build, progress
 
+    def each(self, items) -> list:
+        """The model's result for each item, loaded once."""
+        return self._run(lambda model: [model(item) for item in items])
+
     def __call__(self, *args, **kwargs):
+        return self._run(lambda model: model(*args, **kwargs))
+
+    def _run(self, work):
         import torch
 
         need_memory(self.gb, self.label)
@@ -583,7 +603,7 @@ class OnDemandModel:
         print(f"[memory] {self.label} loaded: {memory_text()}", file=sys.stderr, flush=True)
         self.progress("texture", {"message": "Painting the texture (this is the slow part)…"})
         try:
-            return model(*args, **kwargs)
+            return work(model)
         finally:
             del model
             gc.collect()
@@ -840,6 +860,42 @@ class Engine:
         return OnDemandPaint(cfg)
 
     # ---------------------------------------------------------- generate
+    def _single_legs(self, shape, mesh, front, back, progress: Progress):
+        """With a back but no side picture the shape can get the same legs twice (double_legs.py).
+        Returns the shape, made again without the second pair if it has one, and whether it was."""
+        import numpy as np
+
+        import double_legs
+        from hy3dgen.shapegen import FaceReducer, FloaterRemover
+
+        light = lambda m: FaceReducer()(FloaterRemover()(m), max_facenum=20000)
+        try:
+            simple = light(mesh.copy())
+            if len(double_legs.leg_pairs(simple)) != 2:
+                return mesh, False
+            progress("shape", {"message": "Checking the legs against the front photo…"})
+            pair = double_legs.doubled_pair(simple, light(shape({"front": front}, SHAPE_STEPS)))
+            if pair is None:
+                return mesh, False
+            print(f"[shape] the legs were built twice (second pair at {pair.depth:.2f} of the length): "
+                  "made again with one pair", file=sys.stderr, flush=True)
+            progress("shape", {"message": "Building the shape again without the repeated legs…"})
+            pixels = np.asarray(front).reshape(-1, 4)
+            color = np.median(pixels[pixels[:, 3] > 200][:, :3], axis=0)
+            side = double_legs.side_without(simple, pair, color)
+            fixed = shape({"front": front, "left": side, "back": back}, VIEWS_STEPS)
+            if len(double_legs.leg_pairs(light(fixed.copy()))) > 1:
+                print("[shape] still two pairs of legs: first shape kept", file=sys.stderr, flush=True)
+                return mesh, False
+            return fixed, True
+        except (ValueError, IndexError, RuntimeError) as e:
+            import torch
+
+            if isinstance(e, torch.cuda.OutOfMemoryError):
+                raise
+            print(f"[shape] legs not checked: {e}", file=sys.stderr, flush=True)
+            return mesh, False
+
     def generate(self, cutout_path: str, out_path: str, faces: int, texture: int, textured: bool,
                  seed: int, octree: int, progress: Progress, photo_match: bool = True,
                  clean_colors: bool = True, mirror_hidden: bool = True,
@@ -872,10 +928,15 @@ class Engine:
             pipe = self._load_shape(progress, views=bool(extra))
             progress("shape", {"message": f"Building the shape from {len(extra) + 1} pictures…" if extra else "Building the shape…"})
             t = time.time()
-            mesh = pipe(image={"front": image, **extra} if extra else image, num_inference_steps=VIEWS_STEPS if extra else SHAPE_STEPS, octree_resolution=octree, num_chunks=20000,
-                        generator=torch.manual_seed(seed), output_type="trimesh")[0]
+            shape = lambda pictures, steps: pipe(
+                image=pictures, num_inference_steps=steps, octree_resolution=octree, num_chunks=20000,
+                generator=torch.manual_seed(seed), output_type="trimesh")[0]
+            mesh = shape({"front": image, **extra}, VIEWS_STEPS) if extra else shape(image, SHAPE_STEPS)
+            legs_corrected = False
+            if set(extra) == {"back"}:
+                mesh, legs_corrected = self._single_legs(shape, mesh, image, extra["back"], progress)
             times["shape"] = round(time.time() - t, 1)
-            del pipe  # the last reference besides self.shape, so _park_shape(free=True) really frees it
+            del pipe, shape  # the last references besides self.shape, so _park_shape(free=True) really frees it
             self._park_shape(free=textured and gpu_info()["vramGB"] < OFFLOAD_BELOW_GB)
             print(f"[memory] after the shape: {memory_text()}", file=sys.stderr, flush=True)
 
@@ -924,4 +985,5 @@ class Engine:
             # How the photo was used for the texture: overlap with the model's silhouette (below
             # photo_bake.MIN_OVERLAP the photo is not projected) and the colour match.
             "photo": photo_info,
+            "legsCorrected": legs_corrected,  # a pair of legs the back picture repeated was left out
         }

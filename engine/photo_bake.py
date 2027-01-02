@@ -619,10 +619,18 @@ def add_photo(render, generated, weight_sum, photo_rgba: np.ndarray,
 # Side and back pictures (add_views).
 VIEW_MIN_OVERLAP = 0.70     # outline fit below which a picture is not painted on
 VIEW_MIRRORED = 0.45        # what the front photo's mirrored colours count against a picture that really shows the spot
-VIEW_FADE = (0.25, 0.7)     # as PHOTO_FADE, but further round: beside these pictures there are only guesses
+VIEW_FADE = (0.38, 0.75)    # as PHOTO_FADE: at a steeper slant a picture is smeared over the surface
 VIEW_SHARPNESS = 6.0        # the picture that sees a spot best wins it; two drawings mixed are a blur
 VIEW_COLOR_TEXELS = 3000    # texels both pictures see well, needed to match their colours
-VIEW_MAX_GAIN = 1.2         # the most a colour channel is brightened (or darkened) for that
+VIEW_MAX_GAIN = 1.2         # the most a picture is brightened (or darkened) for that
+VIEW_MAX_TINT = 1.04        # ... and the most one colour channel may differ from the others
+VIEW_CARRY_REACH = 0.12     # how far (share of the size) the pictures' colours are carried over to generated parts
+VIEW_CARRY_COLOR = 9.0      # ... of a colour this close (Lab)
+VIEW_CARRY_AGREE = (0.2, 0.15, 0.1, 0.07, 0.07)  # ... differences this far from the usual one around are markings, not tone
+VIEW_CARRY_MAX = 0.3        # ... and the most a channel is changed
+VIEW_RIM = (0.3, 1.0)       # how squarely a picture sees a spot: fully the rim below, not at all above
+VIEW_RIM_DIFFER = 16.0      # colour difference (Lab) from which the rim shows another part than the model has there
+VIEW_RIM_LEAD = 0.2         # the most the rim's colour is led over to what is beside it
 VIEW_DIFFER = 18.0          # colour difference (Lab) from which two pictures show something else at a spot
 VIEW_SAME_MARK = 0.05       # differing patches this close (share of the view) are two places of one marking
 VIEW_STRETCH = 0.08         # a picture is moved at most this far (share of the view) to fit the model
@@ -668,25 +676,36 @@ def add_views(render, texture, mask, share, pictures: Dict[str, Tuple[float, np.
         cover = cv2.GaussianBlur(cover, (erode, erode), 0)
         tex, cos, _ = back_project(render, rgb, elev, azim, lens)
         seen, _, _ = back_project(render, cover[..., None], elev, azim, lens)
+        # How squarely it sees a whole part, not every ridge on it: else the picture is cut up along them.
+        outline = silhouette(render, elev, azim, res, lens).astype(np.float32)
+        facet = render_texture(render, cos.float().expand(-1, -1, 3).contiguous(), elev, azim, res, lens)[..., 0]
+        blur = lambda im: cv2.GaussianBlur(im.astype(np.float32), (0, 0), res / 60)
+        broad = blur(facet * outline) / np.maximum(blur(outline), 1e-3) * outline
+        cos = torch.where(cos > 0.1, back_project(render, broad[..., None], elev, azim, lens)[0], cos)
         facing = torch.clamp((cos - VIEW_FADE[0]) / (VIEW_FADE[1] - VIEW_FADE[0]), 0, 1)
         q = facing * torch.clamp(seen, 0, 1)
         # The front photo sets the colours: a picture in another light is moved to them where both show
         # the same surface.
         both = ((q > 0.3) & (photo > 0.3))[..., 0]
         if int(both.sum()) >= VIEW_COLOR_TEXELS:
-            # Brightness and white balance only, from the middle values: a fitted transform would also wash
-            # out markings that only this picture shows.
+            # Only brightness, and very little tint: front and back share just a slanted rim, where the two
+            # often show different things (skin and shell), and that must not recolour the whole picture.
             gain = torch.median(plain[both], dim=0).values.clamp(min=0.02) / torch.median(tex[both], dim=0).values.clamp(min=0.02)
-            gain = gain.clamp(1 / VIEW_MAX_GAIN, VIEW_MAX_GAIN)
+            light = gain.median().clamp(1 / VIEW_MAX_GAIN, VIEW_MAX_GAIN)
+            gain = light * (gain / gain.median()).clamp(1 / VIEW_MAX_TINT, VIEW_MAX_TINT)
             tex = torch.clamp(tex * gain, 0, 1)
             rgb = np.clip(rgb * gain.cpu().numpy(), 0, 1)
             entry["gain"] = [round(float(g), 2) for g in gain]
+        texture = _carry_colours(render, texture, mask, tex, q, quality)
+        rgb, rim = _fit_rim(render, rgb, texture, q, (elev, azim, lens))
+        tex, _, _ = back_project(render, rgb, elev, azim, lens)
+        q = q * (1 - back_project(render, rim[..., None], elev, azim, lens)[0].clamp(0, 1))
         # A marking the pictures put in different places (an eye) comes from one of them, whole.
         wins, loses = _whose_markings(render, rgb, texture, q, quality, (elev, azim, lens))
         q, old = q * (1 - loses), quality * (1 - wins)
         # Otherwise the picture that sees a spot best gets it.
         w = q ** VIEW_SHARPNESS / torch.clamp(q ** VIEW_SHARPNESS + old ** VIEW_SHARPNESS, min=1e-9)
-        w = w * torch.clamp(q * 2.5, 0, 1)  # where only a little of it reaches, it fades into what is there
+        w = w * torch.clamp(q * 1.8, 0, 1)  # where only a little of it reaches, it fades into what is there
         w = torch.where(mask, w, (w > 0.2).to(w.dtype))  # never mixed with an unpainted spot's black
         texture = (texture * (1 - w) + tex * w).to(texture.dtype)
         mask = mask | (w > 0.2)
@@ -742,6 +761,94 @@ def _stretch_to_model(render, rgb: np.ndarray, cover: np.ndarray, texture, quali
     total = cv2.resize(total, (res, res), interpolation=cv2.INTER_LINEAR) * (res / work)
     ys, xs = np.mgrid[0:res, 0:res].astype(np.float32)
     return pull(rgb.astype(np.float32), total), pull(cover.astype(np.float32), total)
+
+
+def _carry_colours(render, texture, mask, painted, q, quality):
+    """The generated colours are often duller than the pictures'. Where the picture shows what was
+    generated, the difference is known; it is carried over to the generated parts beside it that have the
+    same colour (skin to skin, shell to shell), so the picture does not end in an edge."""
+    import torch
+    import torch.nn.functional as F
+
+    size = texture.shape[0]
+    step = max(1, size // 512)
+    guess = ((0.75 - quality) / 0.3).clamp(0, 1) * mask.to(quality.dtype)  # what no picture shows yet (mirrored counts too)
+    where = _texel_features(render, render.vtx_pos)
+    small = lambda x: x[::step, ::step]
+    soft = lambda x: F.avg_pool2d(x.permute(2, 0, 1)[None].float(), 2 * step + 1, 1, step, count_include_pad=False)[0].permute(1, 2, 0)
+    soft3 = lambda x: F.avg_pool2d(x.permute(2, 0, 1)[None], 3, 1, 1)[0].permute(1, 2, 0)
+    weight = guess * q.clamp(0, 1)
+    have = soft(guess).clamp(min=1e-3)
+    was = soft(texture * guess) / have
+    lab = lambda x: torch.from_numpy(_lab(np.clip(x.cpu().numpy(), 0, 1).reshape(-1, 1, 3).astype(np.float32)).reshape(-1, 3)).to(texture.device).float()
+    pick = (small(weight) > 0.5)[..., 0]
+    goal = (small(guess) > 0.05)[..., 0]
+    if int(pick.sum()) < 200 or not bool(goal.any()):
+        return texture
+    some = torch.nonzero(pick)
+    some = some[torch.linspace(0, len(some) - 1, min(3000, len(some)), device=some.device).long()]
+    at = lambda x: small(x)[some[:, 0], some[:, 1]]
+    extent = float((render.vtx_pos.max(0).values - render.vtx_pos.min(0).values).max())
+    known = torch.cat([at(where).float() / (VIEW_CARRY_REACH * extent), lab(at(was)) / VIEW_CARRY_COLOR], 1)
+    change = (at(soft(painted)) - at(was)).clamp(-VIEW_CARRY_MAX, VIEW_CARRY_MAX)
+    # A marking that only the picture shows (a stripe) is no difference in tone: what most of the surface
+    # around says counts, and what is far from that does not.
+    near = torch.exp(-0.5 * torch.cdist(known, known) ** 2)
+    trust = torch.ones_like(change[:, :1])
+    for agree in VIEW_CARRY_AGREE:
+        usual = near @ (change * trust) / (near @ trust).clamp(min=1e-6)
+        trust = torch.exp(-0.5 * ((change - usual).norm(dim=1, keepdim=True) / agree) ** 2)
+    want = torch.cat([small(where)[goal].float() / (VIEW_CARRY_REACH * extent), lab(small(was)[goal]) / VIEW_CARRY_COLOR], 1)
+    out = []
+    for part in want.split(20000):
+        k = torch.exp(-0.5 * torch.cdist(part, known) ** 2)
+        out.append(k @ (change * trust) / (k @ trust + 0.002 * len(known)))  # far from all of them: no change
+    field = torch.zeros_like(small(texture)).float()
+    field[goal] = torch.cat(out)
+    # Back to full size without drawing in the empty space between the texture's islands.
+    filled = goal[..., None].float()
+    for _ in range(4):
+        near = soft3(filled)
+        field = torch.where(filled > 0, field, soft3(field) / near.clamp(min=1e-6))
+        filled = (near > 0).float()
+    up = lambda x: F.interpolate(x.permute(2, 0, 1)[None], size=(size, size), mode="bilinear", align_corners=False)[0].permute(1, 2, 0)
+    full = up(field) / up(filled).clamp(min=0.05)
+    return (texture + full.to(texture.dtype) * guess).clamp(0, 1).to(texture.dtype)
+
+
+def _fit_rim(render, picture: np.ndarray, texture, q, camera: Tuple[float, float, float]) -> Tuple[np.ndarray, np.ndarray]:
+    """Where a picture sees the surface at a slant, near its outline, it has the least to say, and a small
+    misfit puts one part's colours on another (an arm's on the shell behind it). The generated views, made
+    with this picture in sight, are the better guess there. Returns the picture with its colours led over
+    to theirs toward the rim, so that no edge shows, and where it is not to be used at all (H x W, 0..1)."""
+    import cv2
+
+    res = picture.shape[0]
+    there = render_texture(render, texture, *camera[:2], res, camera[2])
+    sees = render_texture(render, q.float().expand(-1, -1, 3).contiguous(), *camera[:2], res, camera[2])[..., 0]
+    inside = (silhouette(render, *camera[:2], res, camera[2]) & (sees > 0.02) & (there.max(-1) > 0.01)).astype(np.float32)
+    if inside.sum() < 100:
+        return picture, np.zeros((res, res), np.float32)
+    ramp = lambda x, a, b: np.clip((x - a) / (b - a), 0, 1)
+
+    def smooth(im, where, sigma):
+        return cv2.GaussianBlur(im * where[..., None], (0, 0), sigma) / np.maximum(cv2.GaussianBlur(where, (0, 0), sigma), 1e-3)[..., None]
+
+    fine = res / 200
+    a, b = (_lab(np.clip(smooth(im.astype(np.float32), inside, res / 90), 0, 1)).reshape(res, res, 3) for im in (picture, there))
+    on = inside > 0
+    off = (a - b) - np.median((a - b)[on], axis=0)  # apart from a difference all over
+    differs = ((np.linalg.norm(off, axis=-1) > VIEW_RIM_DIFFER) & on).astype(np.uint8)
+    k = max(3, res // 100) | 1
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    differs = cv2.morphologyEx(cv2.morphologyEx(differs, cv2.MORPH_CLOSE, disc), cv2.MORPH_OPEN, disc)  # parts, no specks
+    differs = cv2.dilate(differs, disc).astype(np.float32)
+    slant = 1 - ramp(cv2.GaussianBlur(sees.astype(np.float32), (0, 0), fine), *VIEW_RIM)
+    drop = differs * (slant > 0.35)
+    drop = np.maximum(drop, ramp(cv2.GaussianBlur(drop, (0, 0), res / 80), 0, 0.5))  # fades out around what is dropped
+    good = inside * (1 - np.clip(drop, 0, 1))
+    lead = np.clip(smooth((there - picture).astype(np.float32), good, res / 40), -VIEW_RIM_LEAD, VIEW_RIM_LEAD)
+    return np.clip(picture + lead * slant[..., None], 0, 1).astype(np.float32), drop
 
 
 def _whose_markings(render, picture: np.ndarray, texture, q, quality, camera: Tuple[float, float, float]):

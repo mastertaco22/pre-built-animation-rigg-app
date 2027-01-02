@@ -198,13 +198,21 @@ rig with one click or save as a GLB. It runs **Tencent Hunyuan3D 2.0** on your o
    same upscaler as small photos (Real-ESRGAN) instead of being stretched.
 
 **Side and back pictures (optional).** Under the photo, *More views* takes up to three more pictures of the
-same creature: from the side looking left, from behind, and from the side looking right. One is enough.
+same creature: from the side looking left, from behind, and from the side looking right. One works; a side picture helps
+most, because without one the side is a guess.
 
 * The shape is then built from all pictures together by **Hunyuan3D-2mv-Turbo**, Tencent's model for
   several views, instead of the single-photo model. It is a separate download (about 5 GB, once), offered
   when you add the first extra picture.
+* With a back but no side picture, the model can build the same two legs twice, at the front and at the
+  back. The app counts the pairs of legs, compares with a shape made from the front photo alone, and if
+  the back picture added a pair, builds the shape again from a side drawing without it
+  (`engine/double_legs.py`). The result card says so. Only legs are checked, and a four-legged creature
+  whose hind legs the front photo hides completely can lose them: add a side picture then.
+* The texture model is shown all the pictures as well, so the parts between them follow them, and the
+  pictures' colours are carried over to the generated parts of the same colour beside them.
 * Each extra picture is lined up with the model and painted on where it sees the surface best
-  (`photo_bake.add_views`). The front photo keeps its own part and sets the brightness and white balance.
+  (`photo_bake.add_views`). The front photo keeps its own part and sets the brightness.
   A picture whose outline matches the model by less than 70 % is not painted on; the result card says
   which ones were.
 * With "Both sides the same" on, the side that has its own picture is the one that is cloned.
@@ -228,6 +236,8 @@ lit; a plain background helps the cut-out. If the result has a defect, try anoth
   picture (*More views*) solves this.
 * Cloning is checked by surface only, for any creature. A very lopsided one (one huge arm, a rider, a
   wing on one side) loses that difference, or comes out uncloned; "Keep both as made" keeps it.
+* A tail curled in a spiral is not the same left and right: cloning closes it to a ring. "Keep both as made"
+  keeps the curl.
 * Thin parts (fingers, straps, antennae) can merge or break.
 * Hunyuan3D 2.0 is a step behind the newest commercial generators (and behind Hunyuan3D 2.1/3.0,
   which need 16–24 GB or more of graphics memory, or run only in Tencent's cloud). Expect results close to,

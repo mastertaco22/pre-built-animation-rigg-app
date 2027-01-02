@@ -277,8 +277,8 @@ function Views ({ working, missing }: { working: boolean, missing: boolean }): R
         </div>
       )}
       <p className="hint">
-        The same creature in the same pose, from straight behind or straight from the side. One is enough. If all views
-        are on one sheet, cut it into separate pictures first.
+        The same creature in the same pose, from straight behind or straight from the side. A side picture helps
+        most: without one, the app has to guess the side. If all views are on one sheet, cut it into separate pictures first.
       </p>
       {touchUp !== null && <TouchUp view={touchUp} onClose={() => setTouchUp(null)} />}
     </div>
@@ -345,6 +345,7 @@ function Result (): ReactElement {
       <dl className="stats">
         <dt>Triangles</dt><dd>{shownSize(r).triangles.toLocaleString()} <em>(from {r.stats.highTriangles.toLocaleString()})</em></dd>
         <dt>Vertices</dt><dd>{shownSize(r).vertices.toLocaleString()}</dd>
+        {r.stats.legsCorrected === true && <><dt>Legs</dt><dd>the back picture repeated the front legs; kept one pair. If it has four legs, add a side picture</dd></>}
         <dt>Texture</dt><dd data-testid="photo-use">{r.stats.textured ? describePhotoUse(r.stats.photo) : 'none'}</dd>
         <dt>Time</dt><dd>{formatSeconds(r.stats.seconds)} <em>(shape {t.shape ?? 0} s{t.texture !== undefined ? `, texture ${t.texture} s` : ''})</em></dd>
         <dt>Pose</dt><dd data-testid="create-pose">{describePose(r)}</dd>

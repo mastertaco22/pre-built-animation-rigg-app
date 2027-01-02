@@ -528,6 +528,50 @@ def test_views() -> None:
     check(not used[0]["used"] and torch.equal(same, red), f"a picture that does not fit is left out (overlap {used[0]['overlap']})")
 
 
+def test_double_legs() -> None:
+    """A front and a back picture of a two-legged creature: the second pair of legs is found and left out
+    of the side drawing (double_legs.py); its tail, and a real four-legged creature, are not touched."""
+    import numpy as np
+    import trimesh
+
+    import double_legs
+
+    def creature(legs, tail=True):
+        body = trimesh.creation.icosphere(subdivisions=4, radius=1.0)
+        body.apply_scale([0.35, 0.5, 0.6])
+        parts = [body]
+        for z in legs:
+            for x in (-0.2, 0.2):
+                leg = trimesh.creation.cylinder(radius=0.08, height=0.45, sections=24)
+                leg.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+                leg = leg.subdivide().subdivide().subdivide()
+                leg.apply_translation([x, -0.48, z])
+                parts.append(leg)
+        if tail:
+            t = trimesh.creation.icosphere(subdivisions=3, radius=0.15)
+            t.apply_translation([0, -0.55, -0.55])
+            parts.append(t)
+        return trimesh.util.concatenate(parts)
+
+    two, four = creature([0.3]), creature([0.3, -0.25])
+    step = creature([-0.25])  # four legs, the front ones mid-step: they do not pair up
+    for x, z in ((-0.2, 0.45), (0.2, 0.1)):
+        leg = creature([0.0], tail=False).split()[1]
+        leg.apply_translation([x - leg.centroid[0], 0, z - leg.centroid[2]])
+        step = trimesh.util.concatenate([step, leg])
+    check(len(double_legs.leg_pairs(two)) == 1 and len(double_legs.leg_pairs(four)) == 2, "pairs of legs counted (the tail is none)")
+    pair = double_legs.doubled_pair(four, two)
+    check(pair is not None and pair.depth < 0.5 and double_legs.doubled_pair(four, four) is None
+          and double_legs.doubled_pair(two, two) is None and double_legs.doubled_pair(four, step) is None, "a second pair is only wrong when the front photo alone does not give it")
+    if pair is None:
+        return
+    got, before, want = (np.asarray(double_legs.side_without(m, p, [90, 100, 110]))[..., 3] > 0
+                         for m, p in ((four, pair), (four, pair._replace(feet=())), (two, pair._replace(feet=()))))
+    low = slice(int(1024 * 0.82), None)
+    check((got[low] ^ want[low]).sum() < 0.1 * (before[low] ^ want[low]).sum(),
+          "the side drawing has one pair of legs, and the tail")
+
+
 def test_photo_prep() -> None:
     """Photo preparation (photo_prep.py) without downloads: tidy-up, plain-background key, checks,
     and the upscaler's network."""
@@ -696,6 +740,7 @@ def main() -> int:
         guarded(test_photo_bake)
         guarded(test_photo_detail)
         guarded(test_views)
+        guarded(test_double_legs)
         guarded(test_photo_prep)
         if "--offline" not in args:
             guarded(test_cutout, tmp)
