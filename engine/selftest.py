@@ -533,6 +533,7 @@ def test_double_legs() -> None:
     of the side drawing (double_legs.py); its tail, and a real four-legged creature, are not touched."""
     import numpy as np
     import trimesh
+    from PIL import Image
 
     import double_legs
 
@@ -570,6 +571,14 @@ def test_double_legs() -> None:
     low = slice(int(1024 * 0.82), None)
     check((got[low] ^ want[low]).sum() < 0.1 * (before[low] ^ want[low]).sum(),
           "the side drawing has one pair of legs, and the tail")
+    # A side picture settles it: what it shows is what the creature has.
+    drawn = {n: double_legs.side_without(m, double_legs.leg_pairs(m)[0]._replace(feet=()), [90, 100, 110]) for n, m in (("two", two), ("four", four))}
+    mirrored = {n: im.transpose(Image.Transpose.FLIP_LEFT_RIGHT) for n, im in drawn.items()}
+    found = double_legs.unseen_pair(four, {"left": drawn["two"]}), double_legs.unseen_pair(four, {"right": mirrored["two"]})
+    check(all(p is not None and p.depth < 0.5 for p in found), "a pair that the side picture does not show is found, from either side")
+    check(double_legs.unseen_pair(four, {"left": drawn["four"]}) is None and double_legs.unseen_pair(four, {"right": mirrored["four"]}) is None
+          and double_legs.unseen_pair(two, {"left": drawn["two"]}) is None and double_legs.unseen_pair(four, {}) is None,
+          "legs that the side picture shows stay")
 
 
 def test_photo_prep() -> None:

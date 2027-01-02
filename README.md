@@ -204,11 +204,14 @@ most, because without one the side is a guess.
 * The shape is then built from all pictures together by **Hunyuan3D-2mv-Turbo**, Tencent's model for
   several views, instead of the single-photo model. It is a separate download (about 5 GB, once), offered
   when you add the first extra picture.
-* With a back but no side picture, the model can build the same two legs twice, at the front and at the
-  back. The app counts the pairs of legs, compares with a shape made from the front photo alone, and if
-  the back picture added a pair, builds the shape again from a side drawing without it
-  (`engine/double_legs.py`). The result card says so. Only legs are checked, and a four-legged creature
-  whose hind legs the front photo hides completely can lose them: add a side picture then.
+* With a back picture, the model can build the same two legs twice, at the front and at the back. The app
+  counts the pairs of legs. With a side picture, a pair that stands where that picture shows nothing is
+  wrong, and the shape is built again from the front and the sides (the missing side is the other one,
+  mirrored); the back picture is then only painted on. Without one, the shape is compared with one made
+  from the front photo alone, and built again without the repeated pair (`engine/double_legs.py`). The
+  result card says so. Only legs are checked. Without a side picture, a four-legged creature whose hind
+  legs the front photo hides completely can lose them: add a side picture then.
+* With one side picture and "Both sides the same", that picture is painted on both sides, mirrored.
 * The texture model is shown all the pictures as well, so the parts between them follow them, and the
   pictures' colours are carried over to the generated parts of the same colour beside them.
 * Each extra picture is lined up with the model and painted on where it sees the surface best

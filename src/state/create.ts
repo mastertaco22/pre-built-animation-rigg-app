@@ -34,8 +34,9 @@ export interface GenerateStats {
   peakMB: number | null
   /** How the photo was used for the texture (engine/photo_bake.py); absent from older engines. */
   photo?: PhotoUse
-  /** A second pair of legs, repeated from the back picture, was left out (engine/double_legs.py). */
-  legsCorrected?: boolean
+  /** A second pair of legs, repeated from the back picture, was left out, going by a side picture or by
+   * the front photo alone (engine/double_legs.py); null: nothing to correct. */
+  legsCorrected?: 'side' | 'front' | null
 }
 
 export interface PhotoUse {

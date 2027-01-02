@@ -80,6 +80,12 @@ export function findFeet (c: Ctx, maxH = 0.15): Foot[] {
   return feetDetail(c, maxH).feet
 }
 
+/** Toes of one broad foot: at most this far apart (share of the span) ... */
+const BROAD_FOOT = 0.25
+/** ... and at this height (share of the creature's) inside one leg: closer than this many of its radii. */
+const SHIN = 0.1
+const ONE_LEG = 0.9
+
 function feetDetail (c: Ctx, maxH = 0.15): { feet: Foot[], raw: number } {
   const contact: number[] = []
   for (let i = 0; i < c.pos.length; i += 3) if (c.pos[i + 1] < c.ground + c.h * 0.025) contact.push(c.pos[i], c.pos[i + 2])
@@ -96,10 +102,18 @@ function feetDetail (c: Ctx, maxH = 0.15): { feet: Foot[], raw: number } {
   const group = low.map((_, i) => i)
   const find = (i: number): number => (group[i] === i ? i : (group[i] = find(group[i])))
   const reach = span * 0.15
+  /** Where a limb is a little above the ground, and how thick it is there. */
+  const shin = low.map(t => pathToRoot(c.s, t).find(n => P(c, n)[1] >= c.ground + c.h * SHIN) ?? c.s.tips[0])
   for (let i = 0; i < low.length; i++) {
     for (let j = i + 1; j < low.length; j++) {
       const a = P(c, low[i]); const b = P(c, low[j])
-      if (Math.hypot(a[0] - b[0], a[2] - b[2]) > reach) continue
+      const apart = Math.hypot(a[0] - b[0], a[2] - b[2])
+      // Two toes of a broad foot: a little higher up, both are inside one and the same leg.
+      const m = P(c, shin[i]); const n = P(c, shin[j])
+      const legs = Math.hypot(m[0] - n[0], m[2] - n[2]) / Math.max(c.s.nodes[shin[i]].r, c.s.nodes[shin[j]].r)
+      trace(`tips ${low[i]} and ${low[j]}: ${(apart / span).toFixed(3)} of the span, legs ${legs.toFixed(2)} thicknesses apart`)
+      if (apart < span * BROAD_FOOT && legs < ONE_LEG) { group[find(i)] = find(j); continue }
+      if (apart > reach) continue
       const lca = commonAncestor(c.s, low[i], low[j])
       if (P(c, lca)[1] < c.ground + c.h * 0.2) group[find(i)] = find(j)
     }
@@ -109,6 +123,8 @@ function feetDetail (c: Ctx, maxH = 0.15): { feet: Foot[], raw: number } {
   const feet = [...sets.values()].map(tips => {
     let node = tips[0]
     for (const t of tips.slice(1)) node = commonAncestor(c.s, node, t)
+    // Toes that meet only far up their leg (a broad foot): the leg is followed up from one of them.
+    if (tips.length > 1 && P(c, node)[1] >= c.ground + c.h * 0.2) node = shin[low.indexOf(tips[0])]
     return { tips, node, p: avg(tips.map(t => P(c, t))) }
   })
   if (feet.length < 2) return { feet, raw: feet.length }

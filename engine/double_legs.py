@@ -1,7 +1,9 @@
-"""Legs drawn twice: a front and a back picture both show the same two legs. Without a side picture the
-shape model cannot tell that they are the same, and often builds them once at the front and once more
-at the back. This finds such a second pair (the shape made from the front photo alone does not have it)
-and draws the creature's left side without it. With that drawing as the missing side picture, the shape
+"""Legs drawn twice: a front and a back picture both show the same two legs. The shape model often does
+not see that they are the same, and builds them once at the front and once more at the back.
+
+With a side picture, such a second pair stands where that picture shows nothing (unseen_pair); the shape
+is then made from the front and the sides only. Without one, the shape made from the front photo alone
+does not have it (doubled_pair), and the creature's left side is drawn without it (side_without). With that drawing as the missing side picture, the shape
 model puts the legs where they belong and keeps everything else the back picture shows (a tail, a shell).
 
 The shape model's frame: +Y up, the creature faces +Z, its left side is +X."""
@@ -16,6 +18,9 @@ SIDEWAYS = 0.10           # feet are this far from the middle (share of the widt
 APART = 0.12              # a second pair is this far behind the first one (share of the length)
 CLIMB, CLIMB_STEP = 0.5, 0.01  # a leg is followed upwards at most this far
 THIGH, THIGH_WIDER = 0.2, 0.15  # above (share of the height) and beside (of its width) a removed leg: its thigh
+FOOT_HEIGHT = 0.1         # the lowest part of a leg, looked for in a side picture
+PICTURE_EDGE = 0.015      # a side picture's outline may be off by this (share of its size)
+SHOWN, NOT_SHOWN = 0.6, 0.35  # a pair is in a side picture from the first share on, and is not below the second
 MERGED = 2.2              # a slice this much bigger than the leg so far is the body
 
 
@@ -138,6 +143,40 @@ def doubled_pair(both, front_only) -> Optional[Pair]:
     single, feet = _feet(front_only)
     if len(single) != 1 or feet != 2:
         return None
+    return pairs[1]
+
+
+def _in_picture(mesh, pair: Pair, picture, side: str) -> float:
+    """How much of a pair's feet a side picture (RGBA, `side` "left" or "right") has anything at all at."""
+    import cv2
+
+    solid = (np.asarray(picture.convert("RGBA"))[..., 3] > 100).astype(np.uint8)
+    rows, cols = np.nonzero(solid)
+    if not len(rows):
+        return 1.0
+    edge = max(1, round(PICTURE_EDGE * max(np.ptp(rows), np.ptp(cols))))
+    solid = cv2.dilate(solid, np.ones((2 * edge + 1,) * 2, np.uint8))
+    lo, hi, _ = _box(mesh)
+    at = (np.asarray(mesh.triangles)[_leg_faces(mesh, pair)[0]].mean(1) - lo) / (hi - lo)
+    at = at[at[:, 1] < FOOT_HEIGHT]
+    if not len(at):
+        return 1.0
+    ahead = at[:, 2] if side == "right" else 1 - at[:, 2]  # in the left side's picture the nose points left
+    col = np.round(cols.min() + ahead * np.ptp(cols)).astype(int)
+    row = np.round(rows.max() - at[:, 1] * np.ptp(rows)).astype(int)
+    return float(solid[row, col].mean())
+
+
+def unseen_pair(mesh, sides) -> Optional[Pair]:
+    """The rear pair of legs when the side pictures (name -> RGBA) show the front pair and nothing where
+    the rear one stands; None when there is nothing to correct."""
+    pairs = leg_pairs(mesh)
+    if not sides or len(pairs) != 2 or pairs[0].depth - pairs[1].depth < APART:
+        return None
+    for side, picture in sides.items():
+        front, rear = (_in_picture(mesh, p, picture, side) for p in pairs)
+        if front < SHOWN or rear > NOT_SHOWN:
+            return None
     return pairs[1]
 
 

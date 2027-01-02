@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { loadSample } from './helpers'
 import { IDENTITY_TRANSFORM } from '../../src/core/types'
-import { curveSkeleton, pathToRoot } from '../../src/core/rig/curveSkeleton'
+import { curveSkeleton, pathToRoot, type CurveSkeleton, type SkelNode } from '../../src/core/rig/curveSkeleton'
 import { countLegs, readHumanoid, readQuadruped } from '../../src/core/rig/anatomy'
 import { boundsOf } from '../../src/core/rig/suggest'
 import { bakeTransform, centeringOffset } from '../../src/core/import/prepareModel'
@@ -98,4 +98,34 @@ describe('facing from the photo', () => {
     // A side-on photo cannot tell front from back, so it leaves the shape's answer alone.
     expect(detectCharacter(m.meshes, IDENTITY_TRANSFORM, { camera: [1, 0, 0] }).forwardYaw).toBe(0)
   }, 60000)
+})
+
+describe('broad feet', () => {
+  /** Legs from the body (0.9 up) to the ground, each traced as `toes` lines that only meet in the body. */
+  const standing = (legs: Array<[number, number]>, toes: number, splay: number): CurveSkeleton => {
+    const nodes: SkelNode[] = [{ p: [0, 0.9, 0], r: 0.3, parent: -1, children: [] }]; const tips: number[] = []
+    for (const [x, z] of legs) {
+      for (let t = 0; t < toes; t++) {
+        let parent = 0
+        for (let i = 1; i <= 9; i++) {
+          const y = 0.9 - i * 0.1
+          nodes[parent].children.push(nodes.length)
+          nodes.push({ p: [x + (y < 0.05 ? (t - (toes - 1) / 2) * splay : 0), y, z], r: 0.08, parent, children: [] })
+          parent = nodes.length - 1
+        }
+        tips.push(parent)
+      }
+    }
+    return { nodes, tips, cell: 0.02 }
+  }
+  const count = (s: CurveSkeleton): number =>
+    countLegs(s, Float32Array.from(s.nodes.flatMap(n => n.p)), { min: [-0.6, 0, -0.5], max: [0.6, 1, 0.5] }).legs
+
+  it('counts two splayed toes of one leg as one foot', () => {
+    expect(count(standing([[-0.4, 0], [0.4, 0]], 2, 0.24))).toBe(2)
+    expect(count(standing([[-0.4, 0.4], [0.4, 0.4], [-0.4, -0.4], [0.4, -0.4]], 2, 0.24))).toBe(4)
+  })
+  it('keeps legs apart that stand as close as such toes', () => {
+    expect(count(standing([[-0.4, 0], [0.4, 0], [-0.4, 0.24], [0.4, 0.24]], 1, 0))).toBe(4)
+  })
 })

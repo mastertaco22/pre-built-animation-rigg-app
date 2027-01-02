@@ -63,12 +63,19 @@ PAINT_UNET_FILE = "diffusion_pytorch_model.bin"
 # The extra pictures, by the camera's azimuth around the creature (0 = its front, photo_bake.py's
 # convention). "left" shows the creature's own left side: its nose points left in the picture.
 EXTRA_VIEWS = {"left": 90.0, "back": 180.0, "right": -90.0}
+OTHER_SIDE = {"left": "right", "right": "left"}
 # Sampling steps. With several pictures, 5 (enough for one photo) leave the surface lumpy.
 SHAPE_STEPS, VIEWS_STEPS = 5, 10
 
 # Below this much graphics memory the texture models are offloaded to system memory.
 OFFLOAD_BELOW_GB = 14.0
 MIN_GPU_GB = 5.5
+
+
+def missing_side(views) -> Optional[str]:
+    """The side without a picture when exactly one side has one."""
+    missing = [side for side in OTHER_SIDE if side not in views]
+    return missing[0] if len(missing) == 1 else None
 
 
 class EngineError(Exception):
@@ -509,11 +516,18 @@ def photo_paint_class():
                 print(f"[texture] mirroring took {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             if self.extra_photos and self.use_photo:
                 t0 = time.time()
-                texture, mask, share, self.bake_info["views"] = photo_bake.add_views(
+                pictures = {n: (EXTRA_VIEWS[n], np.asarray(im.convert("RGBA"))) for n, im in self.extra_photos.items()}
+                # Both sides are to be the same, and only one has a picture: the other gets it mirrored, so the
+                # finished model follows the picture whichever side comes out cleaner to clone.
+                mirrored = missing_side(self.extra_photos) if self.mirror_hidden else None
+                if mirrored is not None:
+                    pictures[mirrored] = (EXTRA_VIEWS[mirrored], pictures[OTHER_SIDE[mirrored]][1][:, ::-1].copy())
+                texture, mask, share, used = photo_bake.add_views(
                     self.render, texture, mask, torch.zeros_like(texture[..., :1]) if share is None else share,
-                    {n: (EXTRA_VIEWS[n], np.asarray(im.convert("RGBA"))) for n, im in self.extra_photos.items()},
+                    pictures,
                     (self.bake_info.get("elevation", 0.0), self.bake_info.get("azimuth", 0.0), self.bake_info.get("perspective", 0.0)),
                     log=lambda m: print(f"[texture] {m}", file=sys.stderr, flush=True))
+                self.bake_info["views"] = [v for v in used if v["name"] != mirrored]
                 print(f"[texture] side and back pictures took {time.time() - t0:.1f} s", file=sys.stderr, flush=True)
             mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
             # uv_inpaint flips the renderer's mesh in place when it runs on the CPU: put it back after.
@@ -860,41 +874,54 @@ class Engine:
         return OnDemandPaint(cfg)
 
     # ---------------------------------------------------------- generate
-    def _single_legs(self, shape, mesh, front, back, progress: Progress):
-        """With a back but no side picture the shape can get the same legs twice (double_legs.py).
-        Returns the shape, made again without the second pair if it has one, and whether it was."""
+    def _single_legs(self, shape, mesh, front, extra, progress: Progress):
+        """A back picture shows the front legs once more, and the shape can get them twice (double_legs.py).
+        Returns the shape, made again without the second pair if it has one, and by what that was seen:
+        "side" (a side picture does not show it), "front" (the front photo alone does not give it) or None."""
         import numpy as np
+        from PIL import ImageOps
 
         import double_legs
         from hy3dgen.shapegen import FaceReducer, FloaterRemover
 
         light = lambda m: FaceReducer()(FloaterRemover()(m), max_facenum=20000)
+        sides = {name: picture for name, picture in extra.items() if name in OTHER_SIDE}
         try:
             simple = light(mesh.copy())
             if len(double_legs.leg_pairs(simple)) != 2:
-                return mesh, False
-            progress("shape", {"message": "Checking the legs against the front photo…"})
-            pair = double_legs.doubled_pair(simple, light(shape({"front": front}, SHAPE_STEPS)))
+                return mesh, None
+            if sides:
+                pair = double_legs.unseen_pair(simple, sides)
+            else:
+                progress("shape", {"message": "Checking the legs against the front photo…"})
+                pair = double_legs.doubled_pair(simple, light(shape({"front": front}, SHAPE_STEPS)))
             if pair is None:
-                return mesh, False
+                return mesh, None
             print(f"[shape] the legs were built twice (second pair at {pair.depth:.2f} of the length): "
                   "made again with one pair", file=sys.stderr, flush=True)
             progress("shape", {"message": "Building the shape again without the repeated legs…"})
-            pixels = np.asarray(front).reshape(-1, 4)
-            color = np.median(pixels[pixels[:, 3] > 200][:, :3], axis=0)
-            side = double_legs.side_without(simple, pair, color)
-            fixed = shape({"front": front, "left": side, "back": back}, VIEWS_STEPS)
+            if sides:
+                # Front and both sides say where everything is. The back picture is left out here, as it is
+                # what puts legs at the back; it is still painted on.
+                missing = missing_side(sides)
+                if missing is not None:
+                    sides[missing] = ImageOps.mirror(sides[OTHER_SIDE[missing]])
+                fixed = shape({"front": front, **sides}, VIEWS_STEPS)
+            else:
+                pixels = np.asarray(front).reshape(-1, 4)
+                color = np.median(pixels[pixels[:, 3] > 200][:, :3], axis=0)
+                fixed = shape({"front": front, "left": double_legs.side_without(simple, pair, color), "back": extra["back"]}, VIEWS_STEPS)
             if len(double_legs.leg_pairs(light(fixed.copy()))) > 1:
                 print("[shape] still two pairs of legs: first shape kept", file=sys.stderr, flush=True)
-                return mesh, False
-            return fixed, True
+                return mesh, None
+            return fixed, "side" if sides else "front"
         except (ValueError, IndexError, RuntimeError) as e:
             import torch
 
             if isinstance(e, torch.cuda.OutOfMemoryError):
                 raise
             print(f"[shape] legs not checked: {e}", file=sys.stderr, flush=True)
-            return mesh, False
+            return mesh, None
 
     def generate(self, cutout_path: str, out_path: str, faces: int, texture: int, textured: bool,
                  seed: int, octree: int, progress: Progress, photo_match: bool = True,
@@ -932,9 +959,9 @@ class Engine:
                 image=pictures, num_inference_steps=steps, octree_resolution=octree, num_chunks=20000,
                 generator=torch.manual_seed(seed), output_type="trimesh")[0]
             mesh = shape({"front": image, **extra}, VIEWS_STEPS) if extra else shape(image, SHAPE_STEPS)
-            legs_corrected = False
-            if set(extra) == {"back"}:
-                mesh, legs_corrected = self._single_legs(shape, mesh, image, extra["back"], progress)
+            legs_corrected = None
+            if "back" in extra:
+                mesh, legs_corrected = self._single_legs(shape, mesh, image, extra, progress)
             times["shape"] = round(time.time() - t, 1)
             del pipe, shape  # the last references besides self.shape, so _park_shape(free=True) really frees it
             self._park_shape(free=textured and gpu_info()["vramGB"] < OFFLOAD_BELOW_GB)
@@ -985,5 +1012,5 @@ class Engine:
             # How the photo was used for the texture: overlap with the model's silhouette (below
             # photo_bake.MIN_OVERLAP the photo is not projected) and the colour match.
             "photo": photo_info,
-            "legsCorrected": legs_corrected,  # a pair of legs the back picture repeated was left out
+            "legsCorrected": legs_corrected,  # "side" or "front": a pair of legs the back picture repeated was left out (_single_legs)
         }
